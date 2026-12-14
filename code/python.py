@@ -62,11 +62,6 @@ from client_utils import (
     run_on_queue,
     send_request,
 )
-try:
-    if RequestCallback is not None and not hasattr(RequestCallback, "__call__"):
-        RequestCallback.__call__ = lambda self, response, error: self.run(response, error)
-except Exception:
-    pass
 from file_utils import get_plugins_dir, list_dir
 from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
@@ -109,7 +104,7 @@ __id__ = "plugin_update_checker"
 __name__ = "Plugin Update Checker"
 __description__ = "Checking for updates for your installed plugins from multiple channels."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.3.11"
+__version__ = "3.3.12"
 __icon__ = "MaxExteraPluginsStickers/24"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.5.1"
@@ -560,12 +555,27 @@ class AuthorChannelHelper:
 
     def on_event(self, event_type):
         try:
+            if self._stopped or self.plugin.get_setting("was_subscribed", False):
+                return
             name = str(event_type).upper()
             if name.endswith("START") or name.endswith("RESUME"):
-                if self.is_subscribed() and not self.plugin.get_setting("was_subscribed", False):
-                    self.plugin.set_setting("was_subscribed", True)
-                    self._dismiss_active_dialog()
-                    self._notify_subscribed()
+                def _bg_check():
+                    try:
+                        if self._stopped or self.plugin.get_setting("was_subscribed", False):
+                            return
+                        if self.is_subscribed():
+                            def _ui_done():
+                                if self._stopped:
+                                    return
+                                self.plugin.set_setting("was_subscribed", True)
+                                self._dismiss_active_dialog()
+                                self._notify_subscribed()
+                            from android_utils import run_on_ui_thread
+                            run_on_ui_thread(_ui_done)
+                    except Exception:
+                        pass
+                from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+                run_on_queue(_bg_check, EXTERNAL_NETWORK_QUEUE)
         except Exception:
             pass
 
@@ -590,19 +600,28 @@ class AuthorChannelHelper:
     def _load_remote_links_async(self):
         def worker():
             try:
-                import urllib.request, json
+                if self._stopped:
+                    return
+                import time, urllib.request, json
+                now = int(time.time())
+                last_ts = int(self.plugin.get_setting("remote_links_cache_ts", 0) or 0)
+                if now - last_ts < 21600 and self.plugin.get_setting("remote_links_cache", None):
+                    if not int(self.plugin.get_setting("resolved_channel_id", 0) or 0):
+                        links = self._get_links()
+                        self._resolve_channel_in_telegram(links.get("channel_username", "MaxExteraPlugins"))
+                    return
                 req = urllib.request.Request(self.CONFIG_URL, headers={"User-Agent": "MaxExteraPlugins"})
                 with urllib.request.urlopen(req, timeout=4) as resp:
-                    if resp.status == 200:
+                    if resp.status == 200 and not self._stopped:
                         data = json.loads(resp.read().decode("utf-8"))
                         if isinstance(data, dict):
                             self.plugin.set_setting("remote_links_cache", json.dumps(data))
+                            self.plugin.set_setting("remote_links_cache_ts", now)
                             self._resolve_channel_in_telegram(data.get("channel_username", "MaxExteraPlugins"))
             except Exception:
                 pass
-        import threading
-        t = threading.Thread(target=worker, daemon=True)
-        t.start()
+        from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+        run_on_queue(worker, EXTERNAL_NETWORK_QUEUE)
 
     def _open_url(self, url: str, view=None):
         try:
@@ -625,30 +644,34 @@ class AuthorChannelHelper:
     def _resolve_channel_in_telegram(self, username: str):
         try:
             from org.telegram.messenger import UserConfig, MessagesController
-            from org.telegram.tgnet import TLRPC, ConnectionsManager, RequestDelegate
-            clean_user = username.lstrip("@")
+            from org.telegram.tgnet import TLRPC, ConnectionsManager
+            from client_utils import RequestCallback
+            clean_user = str(username or "").lstrip("@")
+            if not clean_user:
+                return
             acc = int(UserConfig.selectedAccount)
             mc = MessagesController.getInstance(acc)
             if not mc: return
             req = TLRPC.TL_contacts_resolveUsername()
             req.username = clean_user
             helper_ref = self
-            class Delegate(RequestDelegate):
-                def run(self, response, error):
-                    if error is None and response is not None:
-                        chats = getattr(response, "chats", None)
-                        if chats is not None and chats.size() > 0:
-                            for a in range(UserConfig.MAX_ACCOUNT_COUNT):
-                                try:
-                                    if UserConfig.getInstance(a).isClientActivated():
-                                        MessagesController.getInstance(a).putChats(chats, False)
-                                except Exception:
-                                    pass
-                            c = chats.get(0)
-                            cid = getattr(c, "id", 0)
-                            if cid > 0:
-                                helper_ref.plugin.set_setting("resolved_channel_id", int(cid))
-            ConnectionsManager.getInstance(acc).sendRequest(req, Delegate())
+            def _on_resolved(response, error):
+                try:
+                    if helper_ref._stopped or error is not None or response is None:
+                        return
+                    chats = getattr(response, "chats", None)
+                    if chats is not None and chats.size() > 0:
+                        try:
+                            MessagesController.getInstance(acc).putChats(chats, False)
+                        except Exception:
+                            pass
+                        c = chats.get(0)
+                        cid = getattr(c, "id", 0)
+                        if cid > 0:
+                            helper_ref.plugin.set_setting("resolved_channel_id", int(cid))
+                except Exception:
+                    pass
+            ConnectionsManager.getInstance(acc).sendRequest(req, RequestCallback(_on_resolved, acc))
         except Exception:
             pass
 
@@ -704,7 +727,7 @@ class AuthorChannelHelper:
                             d_chan = getattr(mc, "dialogsChannelsOnly", None)
                             if d_chan is not None and d_chan.size() > 0:
                                 dialog_lists.append(d_chan)
-                            d_all = getattr(mc, "allDialogs", None)
+                            d_all = mc.getAllDialogs() if hasattr(mc, "getAllDialogs") else getattr(mc, "allDialogs", None)
                             if d_all is not None and d_all.size() > 0:
                                 dialog_lists.append(d_all)
 
@@ -767,25 +790,7 @@ class AuthorChannelHelper:
                                     except Exception:
                                         pass
 
-                                try:
-                                    cur = db.queryFinalized("SELECT uid, name FROM chats WHERE LOWER(name) LIKE ?", ["%" + target + "%"])
-                                    if cur is not None:
-                                        while cur.next():
-                                            c_id = cur.longValue(0)
-                                            if c_id > 0:
-                                                if not saved_cid:
-                                                    saved_cid = int(c_id)
-                                                    self.plugin.set_setting("resolved_channel_id", saved_cid)
-                                                cur_d = db.queryFinalized("SELECT did FROM dialogs WHERE did = ?", [JLong(-c_id)])
-                                                if cur_d is not None:
-                                                    in_dlg = bool(cur_d.next())
-                                                    cur_d.dispose()
-                                                    if in_dlg:
-                                                        cur.dispose()
-                                                        return True
-                                        cur.dispose()
-                                except Exception:
-                                    pass
+                                pass
                         except Exception:
                             pass
                 except Exception:
@@ -866,26 +871,8 @@ class AuthorChannelHelper:
             res.extend(author_items)
             res.append(Divider())
 
-        cleaned_items = []
         if original_items:
-            skipping_info = False
-            for item in original_items:
-                item_cls = type(item).__name__
-                if item_cls == "Header":
-                    txt = str(getattr(item, "text", "") or getattr(item, "title", "") or "").lower()
-                    if "информ" in txt or "inform" in txt:
-                        skipping_info = True
-                        continue
-                    else:
-                        skipping_info = False
-                elif skipping_info and item_cls == "Divider":
-                    skipping_info = False
-                    continue
-
-                if not skipping_info:
-                    cleaned_items.append(item)
-
-        res.extend(cleaned_items)
+            res.extend(original_items)
         return res
 
     def _dismiss_active_dialog(self):
@@ -899,7 +886,8 @@ class AuthorChannelHelper:
     def _is_dialog_active(self) -> bool:
         try:
             if self._active_dialog is not None:
-                return bool(self._active_dialog.isShowing())
+                dlg = self._active_dialog.get_dialog() if hasattr(self._active_dialog, "get_dialog") else self._active_dialog
+                return bool(dlg is not None and dlg.isShowing())
         except Exception:
             pass
         return False
@@ -914,7 +902,7 @@ class AuthorChannelHelper:
     def _check_initial_subscription_flow(self):
         def flow():
             try:
-                if self.plugin.get_setting("never_show_sub_prompt", False):
+                if self._stopped or self.plugin.get_setting("never_show_sub_prompt", False):
                     return
 
                 current_ver = str(getattr(self.plugin, "__version__", globals().get("__version__", "1.0.0")) or "1.0.0")
@@ -929,11 +917,12 @@ class AuthorChannelHelper:
                     self.plugin.set_setting("was_subscribed", True)
                     return
 
-                self._show_subscription_prompt(current_ver)
+                if not self._stopped:
+                    self._show_subscription_prompt(current_ver)
             except Exception:
                 pass
-        from android_utils import run_on_ui_thread
-        run_on_ui_thread(flow, 1500)
+        from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+        run_on_queue(flow, EXTERNAL_NETWORK_QUEUE, 1500)
 
     def _create_card_content(self, act, title_text, message_text):
         try:
@@ -941,7 +930,6 @@ class AuthorChannelHelper:
             from android.view import Gravity
             from org.telegram.messenger import AndroidUtilities
             from org.telegram.ui.ActionBar import Theme
-            from client_utils import create_sticker_drawable
 
             dp = AndroidUtilities.dp
 
@@ -953,7 +941,10 @@ class AuthorChannelHelper:
             sticker_drawable = None
             if self.icon_sticker:
                 try:
-                    sticker_drawable = create_sticker_drawable(self.icon_sticker, dp(120), dp(120))
+                    import client_utils as _cu
+                    _csd_fn = getattr(_cu, "create_sticker_drawable", None)
+                    if callable(_csd_fn):
+                        sticker_drawable = _csd_fn(self.icon_sticker, dp(120), dp(120))
                 except Exception:
                     pass
 
@@ -994,7 +985,7 @@ class AuthorChannelHelper:
     def _show_subscription_prompt(self, current_ver: str):
         def show():
             try:
-                if self._is_dialog_active(): return
+                if self._stopped or self._is_dialog_active(): return
                 from client_utils import get_last_fragment
                 frag = get_last_fragment()
                 if not frag: return
@@ -1079,6 +1070,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._auto_check_pending = False
         self._wait_pending = False
         self._conn_delegate = None
+        self._conn_nc = None
         self._cache_data = {"channels": {}}
         self._new_cache_entries = {}
         self._download_priority = FileLoader.PRIORITY_HIGH
@@ -1140,24 +1132,32 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         try:
             if self._banner_cell is not None:
                 parent = self._banner_cell.getParent()
-                if parent is not None and hasattr(parent, "setViewVisible"):
-                    parent.setViewVisible(self._banner_cell, False)
+                if parent is not None:
+                    if hasattr(parent, "setViewVisible"):
+                        parent.setViewVisible(self._banner_cell, False)
+                    if hasattr(parent, "removeView"):
+                        parent.removeView(self._banner_cell)
                 elif View is not None:
                     self._banner_cell.setVisibility(View.GONE)
         except Exception:
             pass
         self._banner_cell = None
+        self._dismiss_loading_dialog()
+        self._dismiss_results_dialog()
         self._auto_check_pending = False
         self._wait_pending = False
         self._session += 1
         try:
-            if self._conn_delegate is not None and get_notification_center is not None and NotificationCenter is not None:
-                nc = get_notification_center()
+            if self._conn_delegate is not None and NotificationCenter is not None:
+                nc = getattr(self, "_conn_nc", None)
+                if nc is None and get_notification_center is not None:
+                    nc = get_notification_center()
                 if nc is not None:
-                    nc.removeObserver(self._conn_delegate, NotificationCenter.didUpdateConnectionState, 0)
+                    nc.removeObserver(self._conn_delegate, NotificationCenter.didUpdateConnectionState)
         except Exception:
             pass
         self._conn_delegate = None
+        self._conn_nc = None
 
     def create_settings(self):
         try:
@@ -1343,10 +1343,11 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             mc = get_messages_controller()
             if mc is not None:
                 try:
-                    all_chats = mc.getAllChats()
-                    if all_chats is not None:
-                        for i in range(int(all_chats.size())):
-                            chat = all_chats.valueAt(i)
+                    chats_map = mc.getChats()
+                    if chats_map is not None:
+                        chat_vals = chats_map.values().toArray()
+                        for i in range(len(chat_vals)):
+                            chat = chat_vals[i]
                             uname = self._extract_chat_username(chat)
                             if uname and uname.lower() in current:
                                 cid = int(getattr(chat, "id", 0) or 0)
@@ -1389,7 +1390,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                                 did = int(ids.get(i))
                                 had_ids = True
                                 if did < 0:
-                                    chat = controller.getChat(-did)
+                                    chat = controller.getChat(JLong(-did))
                                     uname = plugin_ref._extract_chat_username(chat)
                                     if uname and uname not in picked:
                                         picked.append(uname)
@@ -1423,11 +1424,13 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             controller = get_messages_controller()
             if controller is None:
                 return []
-            all_chats = controller.getAllChats()
+            chats_map = controller.getChats()
+            if chats_map is None:
+                return []
+            chat_vals = chats_map.values().toArray()
             result = []
-            size = int(all_chats.size())
-            for i in range(size):
-                chat = all_chats.valueAt(i)
+            for i in range(len(chat_vals)):
+                chat = chat_vals[i]
                 try:
                     if chat is None:
                         continue
@@ -1736,12 +1739,14 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if fragment.getClass().getName() != "org.telegram.ui.DialogsActivity":
                 return False
             try:
-                if int(fragment.folderId) != 0:
+                fid = get_private_field(fragment, "folderId") if get_private_field is not None else getattr(fragment, "folderId", 0)
+                if fid is not None and int(fid) != 0:
                     return False
             except Exception:
                 pass
             try:
-                if bool(fragment.onlySelect):
+                only_sel = get_private_field(fragment, "onlySelect") if get_private_field is not None else getattr(fragment, "onlySelect", False)
+                if bool(only_sel):
                     return False
             except Exception:
                 pass
@@ -1749,12 +1754,28 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         except Exception:
             return False
 
+    def _get_current_dialogs_fragment(self):
+        try:
+            if jclass is not None:
+                LaunchActivity = jclass("org.telegram.ui.LaunchActivity")
+                if hasattr(LaunchActivity, "getLastFragmentIncludeMainTabs"):
+                    f = LaunchActivity.getLastFragmentIncludeMainTabs()
+                    if f is not None and self._is_main_dialogs_screen(f):
+                        return f
+        except Exception:
+            pass
+        try:
+            f = get_last_fragment()
+            if f is not None and self._is_main_dialogs_screen(f):
+                return f
+        except Exception:
+            pass
+        return None
+
     def _inject_icon_now(self):
         try:
-            fragment = get_last_fragment()
+            fragment = self._get_current_dialogs_fragment()
             if fragment is None:
-                return
-            if not self._is_main_dialogs_screen(fragment):
                 return
             self._add_icon_to_fragment(fragment)
         except Exception:
@@ -2157,9 +2178,11 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if nc is None:
                 return
             self._conn_delegate = _ConnectionStateDelegate(self)
-            nc.addObserver(self._conn_delegate, NotificationCenter.didUpdateConnectionState, 0)
+            self._conn_nc = nc
+            nc.addObserver(self._conn_delegate, NotificationCenter.didUpdateConnectionState)
         except Exception:
             self._conn_delegate = None
+            self._conn_nc = None
 
     def _wait_for_connection(self, callback, on_timeout=None):
         attempts = max(int(CONNECTION_WAIT_TIMEOUT_S * 1000.0 / CONNECTION_POLL_MS), 1)
@@ -2200,7 +2223,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             manager = get_connections_manager()
             if manager is None:
                 return True
-            get_state = getattr(manager, "getCurrentState", None)
+            get_state = getattr(manager, "getConnectionState", None)
             if get_state is None:
                 return True
             return int(get_state()) in ONLINE_CONNECTION_STATES
@@ -2653,30 +2676,21 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             self._finish_downloads_phase()
             return
 
-        processed = 0
-        while self._pending_downloads and processed < FILES_PER_POLL:
-            processed += 1
-            entry = self._pending_downloads[0]
+        batch = list(self._pending_downloads)[:FILES_PER_POLL]
+        completed_ids = set()
+        for entry in batch:
             doc = entry["document"]
             try:
                 file_path = file_loader.getPathToAttach(doc)
                 if file_path is not None and file_path.exists():
                     expected = max(int(getattr(doc, "size", 0) or 0), 1)
                     if file_path.length() >= expected:
-                        self._pending_downloads.popleft()
+                        completed_ids.add(id(entry))
                         self._in_flight.pop(id(entry), None)
                         self._handle_file_done(file_path, entry)
                         continue
             except Exception:
                 pass
-
-            entry["attempts"] = entry.get("attempts", 0) + 1
-            if entry["attempts"] >= MAX_DOWNLOAD_ATTEMPTS:
-                self._pending_downloads.popleft()
-                self._in_flight.pop(id(entry), None)
-                self._files_downloaded += 1
-                self._download_failures += 1
-                continue
 
             if id(entry) not in self._in_flight:
                 if len(self._in_flight) < MAX_CONCURRENT_DOWNLOADS:
@@ -2685,11 +2699,27 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         self._in_flight[id(entry)] = True
                     except Exception as e:
                         log(f"loadFile error: {e}")
-            elif entry["attempts"] % RELOAD_EVERY_ATTEMPTS == 0:
-                try:
-                    file_loader.loadFile(doc, entry["message"], self._download_priority, 0)
-                except Exception:
-                    pass
+                        entry["attempts"] = entry.get("attempts", 0) + 1
+                else:
+                    continue
+            else:
+                entry["attempts"] = entry.get("attempts", 0) + 1
+                if entry["attempts"] >= MAX_DOWNLOAD_ATTEMPTS:
+                    completed_ids.add(id(entry))
+                    self._in_flight.pop(id(entry), None)
+                    self._files_downloaded += 1
+                    self._download_failures += 1
+                    continue
+                if entry["attempts"] % RELOAD_EVERY_ATTEMPTS == 0:
+                    try:
+                        file_loader.loadFile(doc, entry["message"], self._download_priority, 0)
+                    except Exception:
+                        pass
+
+        if completed_ids:
+            self._pending_downloads = deque(
+                e for e in self._pending_downloads if id(e) not in completed_ids
+            )
 
         finished = self._total_files_to_download - len(self._pending_downloads)
         self._set_progress(
@@ -2708,8 +2738,12 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if fname.endswith((".elyx", ".eaf")):
                 meta = self._parse_elyx_file(str(file_path))
             else:
-                content = self._read_plugin_file(str(file_path))
+                content = self._read_plugin_file(str(file_path), max_bytes=8192)
                 meta = self._parse_plugin_metadata(content) if content else None
+                if not (meta and meta.get("id") and meta.get("version")):
+                    full_content = self._read_plugin_file(str(file_path), max_bytes=None)
+                    if full_content and full_content != content:
+                        meta = self._parse_plugin_metadata(full_content)
             if meta and meta.get("id") and meta.get("version"):
                 self._record_channel_result(entry, meta["version"], meta.get("name") or meta["id"], meta["id"])
                 return
@@ -2956,8 +2990,12 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             try:
                 meta = None
                 if kind == "py":
-                    content = self._read_plugin_file(file_path)
+                    content = self._read_plugin_file(file_path, max_bytes=8192)
                     meta = self._parse_plugin_metadata(content) if content else None
+                    if not (meta and meta.get("id")):
+                        full_content = self._read_plugin_file(file_path, max_bytes=None)
+                        if full_content and full_content != content:
+                            meta = self._parse_plugin_metadata(full_content)
                 elif kind == "elyx":
                     meta = self._parse_elyx_file(file_path)
                 if meta and meta.get("id"):
@@ -3015,11 +3053,11 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             return str(node.value)
         return None
 
-    def _read_plugin_file(self, file_path):
+    def _read_plugin_file(self, file_path, max_bytes=8192):
         for enc in ["utf-8", "latin-1"]:
             try:
                 with open(file_path, "r", encoding=enc, errors="replace") as f:
-                    return f.read()
+                    return f.read(max_bytes) if max_bytes else f.read()
             except Exception:
                 continue
         return None
@@ -3195,6 +3233,10 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                             builder.set_message(msg)
                         except Exception:
                             pass
+                    try:
+                        builder.set_cancelable(True)
+                    except Exception:
+                        pass
                     dialog = builder.show()
                     self._loading_dialog = dialog
                     self._loading_builder = builder
@@ -3216,7 +3258,8 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         except Exception:
                             pass
                     try:
-                        dialog.setCancelable(True)
+                        if hasattr(dialog, "set_cancelable"):
+                            dialog.set_cancelable(True)
                     except Exception:
                         pass
                 except Exception as e:
