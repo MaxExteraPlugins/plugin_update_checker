@@ -104,7 +104,7 @@ __id__ = "plugin_update_checker"
 __name__ = "Plugin Update Checker"
 __description__ = "Checking for updates for your installed plugins from multiple channels."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.3.12"
+__version__ = "3.4.1"
 __icon__ = "MaxExteraPluginsStickers/24"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.5.1"
@@ -400,6 +400,318 @@ def entry_name(file_path):
 PUC_BUTTON_ID = 231
 PULSE_MAX_ALPHA = 0x3C
 PULSE_DURATION_MS = 1200
+
+
+# ------------------------------------------------------------------
+# Material Design 3 (M3 / Material You) Semantic Color Tokens & Helpers
+# Supports Android 12+ Dynamic Color with tonal M3 Light/Dark fallback
+# Pure-Python bit-shifting only (NEVER call Java Color.red/green/blue/rgb)
+# ------------------------------------------------------------------
+
+def _m3_i32(val):
+    v = int(val) & 0xFFFFFFFF
+    return v - 0x100000000 if v >= 0x80000000 else v
+
+
+def _m3_with_alpha(color_int, alpha_byte):
+    return _m3_i32(((int(alpha_byte) & 0xFF) << 24) | (int(color_int) & 0x00FFFFFF))
+
+
+def _m3_blend(c1, c2, ratio):
+    c1 = int(c1) & 0xFFFFFFFF
+    c2 = int(c2) & 0xFFFFFFFF
+    inv = 1.0 - float(ratio)
+    r1, g1, b1 = (c1 >> 16) & 0xFF, (c1 >> 8) & 0xFF, c1 & 0xFF
+    r2, g2, b2 = (c2 >> 16) & 0xFF, (c2 >> 8) & 0xFF, c2 & 0xFF
+    r = max(0, min(255, int(r1 * inv + r2 * ratio)))
+    g = max(0, min(255, int(g1 * inv + g2 * ratio)))
+    b = max(0, min(255, int(b1 * inv + b2 * ratio)))
+    return _m3_i32(0xFF000000 | (r << 16) | (g << 8) | b)
+
+
+def _m3_dp(val):
+    try:
+        if AndroidUtilities is not None:
+            return int(AndroidUtilities.dp(float(val)))
+    except Exception:
+        pass
+    return int(round(float(val) * 3.0))
+
+
+def _m3_bold():
+    try:
+        if AndroidUtilities is not None:
+            return AndroidUtilities.bold()
+    except Exception:
+        pass
+    try:
+        from android.graphics import Typeface
+        return Typeface.DEFAULT_BOLD
+    except Exception:
+        return None
+
+
+class _M3Palette:
+    @staticmethod
+    def _sys_color(ctx, name, fallback):
+        try:
+            if ctx is not None and jclass is not None:
+                Build = jclass("android.os.Build")
+                if int(Build.VERSION.SDK_INT) >= 31:
+                    res_id = int(ctx.getResources().getIdentifier(name, "color", "android"))
+                    if res_id != 0:
+                        return _m3_i32(ctx.getColor(res_id))
+        except Exception:
+            pass
+        return _m3_i32(fallback)
+
+    @classmethod
+    def resolve(cls, ctx=None):
+        is_dark = False
+        try:
+            if Theme is not None:
+                is_dark = bool(Theme.isCurrentThemeDark())
+        except Exception:
+            pass
+        return cls(ctx, is_dark)
+
+    def __init__(self, ctx, is_dark):
+        self.dark = bool(is_dark)
+        if self.dark:
+            n900 = self._sys_color(ctx, "system_neutral1_900", 0xFF191C20)
+            n800 = self._sys_color(ctx, "system_neutral1_800", 0xFF2E3135)
+            n1000 = self._sys_color(ctx, "system_neutral1_1000", 0xFF0C0E12)
+            n100 = self._sys_color(ctx, "system_neutral1_100", 0xFFE2E2E9)
+            nv200 = self._sys_color(ctx, "system_neutral2_200", 0xFFC4C6D0)
+            nv400 = self._sys_color(ctx, "system_neutral2_400", 0xFF8E9099)
+            nv700 = self._sys_color(ctx, "system_neutral2_700", 0xFF44474F)
+
+            self.surface = _m3_blend(n900, n1000, 0.55)
+            self.surfaceContainerLow = _m3_blend(n900, n1000, 0.25)
+            self.surfaceContainer = n900
+            self.surfaceContainerHigh = _m3_blend(n900, n800, 0.45)
+            self.surfaceContainerHighest = _m3_blend(n900, n800, 0.85)
+
+            self.primary = self._sys_color(ctx, "system_accent1_200", 0xFFB0C6FF)
+            self.onPrimary = self._sys_color(ctx, "system_accent1_800", 0xFF002D6E)
+            self.primaryContainer = self._sys_color(ctx, "system_accent1_700", 0xFF28437F)
+            self.onPrimaryContainer = self._sys_color(ctx, "system_accent1_100", 0xFFD9E2FF)
+
+            self.secondaryContainer = self._sys_color(ctx, "system_accent2_700", 0xFF3E4759)
+            self.onSecondaryContainer = self._sys_color(ctx, "system_accent2_100", 0xFFDAE2F9)
+
+            self.onSurface = n100
+            self.onSurfaceVariant = nv200
+            self.outline = nv400
+            self.outlineVariant = nv700
+
+            self.okFg = _m3_i32(0xFF5EE0A0)
+            self.okBg = _m3_i32(0x2834D399)
+            self.warnFg = _m3_i32(0xFFFFB25E)
+            self.warnBg = _m3_i32(0x2EFF9500)
+            self.errorFg = _m3_i32(0xFFFF8982)
+            self.errorBg = _m3_i32(0x33EF4444)
+        else:
+            n10 = self._sys_color(ctx, "system_neutral1_10", 0xFFFBFBFF)
+            n50 = self._sys_color(ctx, "system_neutral1_50", 0xFFF0F1F8)
+            n100 = self._sys_color(ctx, "system_neutral1_100", 0xFFE3E5EE)
+            n900 = self._sys_color(ctx, "system_neutral1_900", 0xFF1A1B20)
+            nv700 = self._sys_color(ctx, "system_neutral2_700", 0xFF45464F)
+            nv500 = self._sys_color(ctx, "system_neutral2_500", 0xFF757780)
+            nv200 = self._sys_color(ctx, "system_neutral2_200", 0xFFC5C6D0)
+
+            self.surface = _m3_blend(n10, n50, 0.25)
+            self.surfaceContainerLow = _m3_blend(n10, n50, 0.55)
+            self.surfaceContainer = n50
+            self.surfaceContainerHigh = _m3_blend(n50, n100, 0.50)
+            self.surfaceContainerHighest = n100
+
+            self.primary = self._sys_color(ctx, "system_accent1_600", 0xFF3E5AA9)
+            self.onPrimary = _m3_i32(0xFFFFFFFF)
+            self.primaryContainer = self._sys_color(ctx, "system_accent1_100", 0xFFD9E2FF)
+            self.onPrimaryContainer = self._sys_color(ctx, "system_accent1_900", 0xFF001945)
+
+            self.secondaryContainer = self._sys_color(ctx, "system_accent2_100", 0xFFDAE2F9)
+            self.onSecondaryContainer = self._sys_color(ctx, "system_accent2_900", 0xFF131C2B)
+
+            self.onSurface = n900
+            self.onSurfaceVariant = nv700
+            self.outline = nv500
+            self.outlineVariant = nv200
+
+            self.okFg = _m3_i32(0xFF147A4B)
+            self.okBg = _m3_i32(0x1E10B981)
+            self.warnFg = _m3_i32(0xFFC25E00)
+            self.warnBg = _m3_i32(0x1FED6C02)
+            self.errorFg = _m3_i32(0xFFB3261E)
+            self.errorBg = _m3_i32(0x22DC2626)
+
+        self.rippleOnSurface = _m3_with_alpha(self.onSurface, 0x1A)
+        self.rippleOnPrimary = _m3_with_alpha(self.onPrimary, 0x26)
+        self.rippleOnContainer = _m3_with_alpha(self.onPrimaryContainer, 0x1F)
+        self.rippleOnError = _m3_with_alpha(self.errorFg, 0x26)
+
+
+def _m3_shape(bg_color, top_dp, bot_dp=None, stroke_color=0):
+    if bot_dp is None:
+        bot_dp = top_dp
+    gd_cls = GradientDrawable
+    if gd_cls is None and jclass is not None:
+        gd_cls = jclass("android.graphics.drawable.GradientDrawable")
+    t_r = float(_m3_dp(top_dp))
+    b_r = float(_m3_dp(bot_dp))
+    gd = gd_cls()
+    gd.setColor(_m3_i32(bg_color))
+    gd.setCornerRadii([t_r, t_r, t_r, t_r, b_r, b_r, b_r, b_r])
+    if stroke_color:
+        gd.setStroke(_m3_dp(1), _m3_i32(stroke_color))
+    return gd
+
+
+def _m3_ripple(bg_color, ripple_color, top_dp, bot_dp=None, stroke_color=0):
+    if bot_dp is None:
+        bot_dp = top_dp
+    try:
+        RippleDrawable = jclass("android.graphics.drawable.RippleDrawable")
+        ColorStateList = jclass("android.content.res.ColorStateList")
+        content = _m3_shape(bg_color, top_dp, bot_dp, stroke_color)
+        mask = _m3_shape(0xFFFFFFFF, top_dp, bot_dp, 0)
+        return RippleDrawable(ColorStateList.valueOf(_m3_i32(ripple_color)), content, mask)
+    except Exception:
+        return _m3_shape(bg_color, top_dp, bot_dp, stroke_color)
+
+
+def _m3_haptic(view):
+    try:
+        if view is not None and jclass is not None:
+            HFC = jclass("android.view.HapticFeedbackConstants")
+            view.performHapticFeedback(HFC.KEYBOARD_TAP)
+    except Exception:
+        pass
+
+
+def _m3_nav_bottom():
+    try:
+        if AndroidUtilities is not None:
+            return int(AndroidUtilities.navigationBarHeight)
+    except Exception:
+        pass
+    return 0
+
+
+def _m3_style_input(edit_text, pal):
+    try:
+        edit_text.setTextColor(pal.onSurface)
+        edit_text.setHintTextColor(pal.onSurfaceVariant)
+        edit_text.setBackground(_m3_shape(pal.surfaceContainerHigh, 12, 12, pal.outlineVariant))
+        edit_text.setPadding(_m3_dp(14), _m3_dp(12), _m3_dp(14), _m3_dp(12))
+    except Exception:
+        pass
+
+
+def _m3_pill_button(ctx, text, bg_color, fg_color, ripple_color, on_click=None, stroke_color=0, pad_h=18, pad_v=11, text_size=14.0):
+    from android.widget import TextView
+    from android.view import Gravity
+    btn = TextView(ctx)
+    btn.setText(str(text))
+    btn.setAllCaps(False)
+    btn.setSingleLine(True)
+    btn.setTextSize(float(text_size))
+    btn.setTextColor(_m3_i32(fg_color))
+    bold_tf = _m3_bold()
+    if bold_tf is not None:
+        btn.setTypeface(bold_tf)
+    btn.setGravity(Gravity.CENTER)
+    btn.setPadding(_m3_dp(pad_h), _m3_dp(pad_v), _m3_dp(pad_h), _m3_dp(pad_v))
+    btn.setMinimumHeight(_m3_dp(40))
+    btn.setBackground(_m3_ripple(bg_color, ripple_color, 999, 999, stroke_color))
+    btn.setClickable(True)
+    btn.setFocusable(True)
+    if on_click is not None and OnClickListener is not None:
+        def _handler(v):
+            _m3_haptic(v)
+            on_click(v)
+        btn.setOnClickListener(OnClickListener(_handler))
+    return btn
+
+
+def _m3_create_sheet(activity, pal, focusable=False):
+    from android.widget import LinearLayout
+    from android.view import Gravity, View as AndroidView
+    from org.telegram.ui.ActionBar import BottomSheet
+
+    nav_bottom = _m3_nav_bottom()
+    sheet = BottomSheet(activity, bool(focusable))
+    try:
+        sheet.setApplyBottomPadding(False)
+    except Exception:
+        pass
+    try:
+        sheet.setBackgroundColor(pal.surfaceContainerLow)
+    except Exception:
+        pass
+    try:
+        sheet.fixNavigationBar(pal.surfaceContainerLow)
+    except Exception:
+        pass
+
+    root = LinearLayout(activity)
+    root.setOrientation(LinearLayout.VERTICAL)
+    root.setBackground(_m3_shape(pal.surfaceContainerLow, 28, 0, 0))
+    try:
+        root.setElevation(0.0)
+    except Exception:
+        pass
+    root.setPadding(_m3_dp(20), _m3_dp(10), _m3_dp(20), _m3_dp(20) + nav_bottom)
+
+    handle = AndroidView(activity)
+    handle.setBackground(_m3_shape(_m3_with_alpha(pal.outline, 0x66), 999, 999, 0))
+    h_lp = LinearLayout.LayoutParams(_m3_dp(36), _m3_dp(4))
+    h_lp.gravity = Gravity.CENTER_HORIZONTAL
+    h_lp.bottomMargin = _m3_dp(14)
+    root.addView(handle, h_lp)
+    return sheet, root
+
+
+def _m3_create_dialog(activity, pal, cancelable=True):
+    from android.app import Dialog
+    from android.graphics.drawable import ColorDrawable
+    from android.view import Window
+    from android.widget import FrameLayout, LinearLayout
+
+    dlg = Dialog(activity)
+    try:
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    except Exception:
+        pass
+    try:
+        dlg.setCancelable(bool(cancelable))
+        dlg.setCanceledOnTouchOutside(bool(cancelable))
+    except Exception:
+        pass
+
+    outer = FrameLayout(activity)
+    outer.setPadding(_m3_dp(20), _m3_dp(20), _m3_dp(20), _m3_dp(20))
+
+    card = LinearLayout(activity)
+    card.setOrientation(LinearLayout.VERTICAL)
+    card.setBackground(_m3_shape(pal.surfaceContainerHigh, 28, 28, 0))
+    try:
+        card.setElevation(0.0)
+    except Exception:
+        pass
+    card.setPadding(_m3_dp(24), _m3_dp(22), _m3_dp(24), _m3_dp(20))
+
+    outer.addView(card, FrameLayout.LayoutParams(-1, -2))
+    dlg.setContentView(outer)
+    try:
+        win = dlg.getWindow()
+        if win is not None:
+            win.setBackgroundDrawable(ColorDrawable(0))
+            win.setLayout(-1, -2)
+    except Exception:
+        pass
+    return dlg, card
 
 
 if dynamic_proxy is not None and ValueAnimator is not None:
@@ -928,15 +1240,15 @@ class AuthorChannelHelper:
         try:
             from android.widget import LinearLayout, TextView, ImageView
             from android.view import Gravity
-            from org.telegram.messenger import AndroidUtilities
-            from org.telegram.ui.ActionBar import Theme
 
-            dp = AndroidUtilities.dp
+            pal = _M3Palette.resolve(act)
+            dp = _m3_dp
 
             layout = LinearLayout(act)
             layout.setOrientation(LinearLayout.VERTICAL)
             layout.setGravity(Gravity.CENTER_HORIZONTAL)
-            layout.setPadding(dp(24), dp(20), dp(24), dp(10))
+            layout.setBackground(_m3_shape(pal.surfaceContainerHigh, 24, 24, 0))
+            layout.setPadding(dp(24), dp(22), dp(24), dp(14))
 
             sticker_drawable = None
             if self.icon_sticker:
@@ -959,9 +1271,11 @@ class AuthorChannelHelper:
             if title_text:
                 tt = TextView(act)
                 tt.setText(title_text)
-                tt.setTextSize(19.0)
-                tt.setTypeface(AndroidUtilities.bold())
-                tt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+                tt.setTextSize(20.0)
+                bold_tf = _m3_bold()
+                if bold_tf is not None:
+                    tt.setTypeface(bold_tf)
+                tt.setTextColor(pal.onSurface)
                 tt.setGravity(Gravity.CENTER_HORIZONTAL)
                 lp_t = LinearLayout.LayoutParams(-1, -2)
                 lp_t.bottomMargin = dp(8)
@@ -970,8 +1284,8 @@ class AuthorChannelHelper:
             if message_text:
                 mt = TextView(act)
                 mt.setText(message_text)
-                mt.setTextSize(15.0)
-                mt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+                mt.setTextSize(14.5)
+                mt.setTextColor(pal.onSurfaceVariant)
                 mt.setLineSpacing(float(dp(3)), 1.0)
                 mt.setGravity(Gravity.CENTER_HORIZONTAL)
                 lp_m = LinearLayout.LayoutParams(-1, -2)
@@ -1265,32 +1579,114 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if not activity:
                 return
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("channels_edit"))
-            current_sub = self._get_channels_subtext()
-            msg = self._s("channels_choose_method")
-            if current_sub:
-                msg = f"{msg}\n\n{current_sub}"
-            builder.set_message(msg)
+            from android.widget import LinearLayout, TextView
+            from android.view import Gravity
 
-            def open_picker(bld, w):
+            pal = _M3Palette.resolve(activity)
+            sheet, root = _m3_create_sheet(activity, pal, focusable=False)
+
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("channels_edit"))
+            title_tv.setTextSize(22.0)
+            title_tv.setTextColor(pal.onSurface)
+            bold_tf = _m3_bold()
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            root.addView(title_tv)
+
+            sub_tv = TextView(activity)
+            sub_tv.setText(self._s("channels_choose_method"))
+            sub_tv.setTextSize(14.0)
+            sub_tv.setTextColor(pal.onSurfaceVariant)
+            sub_tv.setPadding(0, _m3_dp(4), 0, _m3_dp(14))
+            root.addView(sub_tv)
+
+            current_sub = self._get_channels_subtext()
+            if current_sub:
+                cur_card = LinearLayout(activity)
+                cur_card.setOrientation(LinearLayout.VERTICAL)
+                cur_card.setBackground(_m3_shape(pal.surfaceContainer, 20, 20, pal.outlineVariant))
+                cur_card.setPadding(_m3_dp(16), _m3_dp(12), _m3_dp(16), _m3_dp(12))
+                cur_tv = TextView(activity)
+                cur_tv.setText(current_sub)
+                cur_tv.setTextSize(13.5)
+                cur_tv.setTextColor(pal.onSurfaceVariant)
+                cur_card.addView(cur_tv)
+                c_lp = LinearLayout.LayoutParams(-1, -2)
+                c_lp.bottomMargin = _m3_dp(14)
+                root.addView(cur_card, c_lp)
+
+            def open_picker(v):
                 try:
-                    bld.dismiss()
+                    sheet.dismiss()
                 except Exception:
                     pass
                 self._open_tg_channels_picker()
 
-            def open_manual(bld, w):
+            def open_manual(v):
                 try:
-                    bld.dismiss()
+                    sheet.dismiss()
                 except Exception:
                     pass
                 self._show_channels_dialog()
 
-            builder.set_positive_button(self._s("channels_open_tg_picker"), open_picker)
-            builder.set_neutral_button(self._s("channels_enter_username"), open_manual)
-            builder.set_negative_button(self._s("cancel"), lambda bld, w: bld.dismiss())
-            builder.show()
+            options = [
+                (self._s("channels_open_tg_picker"), True, open_picker),
+                (self._s("channels_enter_username"), False, open_manual),
+            ]
+            for idx, (label, is_primary, cb) in enumerate(options):
+                top_r = 20 if idx == 0 else 6
+                bot_r = 20 if idx == len(options) - 1 else 6
+                bg = pal.primaryContainer if is_primary else pal.surfaceContainer
+                fg = pal.onPrimaryContainer if is_primary else pal.onSurface
+                rip = pal.rippleOnContainer if is_primary else pal.rippleOnSurface
+
+                row = LinearLayout(activity)
+                row.setOrientation(LinearLayout.HORIZONTAL)
+                row.setGravity(Gravity.CENTER_VERTICAL)
+                row.setBackground(_m3_ripple(bg, rip, top_r, bot_r, 0))
+                row.setPadding(_m3_dp(18), _m3_dp(16), _m3_dp(18), _m3_dp(16))
+                row.setClickable(True)
+                row.setFocusable(True)
+
+                lbl_tv = TextView(activity)
+                lbl_tv.setText(label)
+                lbl_tv.setTextSize(15.5)
+                lbl_tv.setTextColor(fg)
+                if bold_tf is not None:
+                    lbl_tv.setTypeface(bold_tf)
+                row.addView(lbl_tv, LinearLayout.LayoutParams(0, -2, 1.0))
+
+                arrow_tv = TextView(activity)
+                arrow_tv.setText("\u2192")
+                arrow_tv.setTextSize(16.0)
+                arrow_tv.setTextColor(fg)
+                row.addView(arrow_tv)
+
+                def _on_row(v, fn=cb):
+                    _m3_haptic(v)
+                    fn(v)
+
+                row.setOnClickListener(OnClickListener(_on_row))
+                r_lp = LinearLayout.LayoutParams(-1, -2)
+                if idx < len(options) - 1:
+                    r_lp.bottomMargin = _m3_dp(3)
+                else:
+                    r_lp.bottomMargin = _m3_dp(16)
+                root.addView(row, r_lp)
+
+            cancel_btn = _m3_pill_button(
+                activity,
+                self._s("cancel"),
+                pal.surfaceContainerHigh,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: sheet.dismiss(),
+            )
+            root.addView(cancel_btn, LinearLayout.LayoutParams(-1, -2))
+
+            sheet.setCustomView(root)
+            sheet.show()
         except Exception as e:
             log(f"Error showing channels mode dialog: {e}")
             self._show_channels_dialog()
@@ -1463,40 +1859,65 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 return
 
             from android.widget import LinearLayout, ScrollView, TextView
-            from android.graphics import Typeface
+            from android.view import Gravity
+
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            sheet, root = _m3_create_sheet(activity, pal, focusable=False)
 
             chats = self._get_pickable_channels()
             picker_usernames = set(c["username"] for c in chats)
 
-            root = LinearLayout(activity)
-            root.setOrientation(LinearLayout.VERTICAL)
-            pad = self._dp(16)
-            root.setPadding(pad, pad // 2, pad, pad // 2)
+            header_row = LinearLayout(activity)
+            header_row.setOrientation(LinearLayout.HORIZONTAL)
+            header_row.setGravity(Gravity.CENTER_VERTICAL)
 
-            hint = TextView(activity)
-            try:
-                hint.setText(self._s("channels_pick_hint"))
-                hint.setTextSize(14.0)
-                hint.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                hint.setPadding(0, self._dp(4), 0, self._dp(8))
-            except Exception:
-                pass
-            root.addView(hint)
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("channels_pick_title"))
+            title_tv.setTextSize(22.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            header_row.addView(title_tv, LinearLayout.LayoutParams(0, -2, 1.0))
 
             count_view = TextView(activity)
-            try:
-                count_view.setTextSize(14.0)
-                count_view.setTextColor(self._theme_color("key_dialogTextLink", 0xFF2F8CE0))
-                count_view.setPadding(0, 0, 0, self._dp(6))
-            except Exception:
-                pass
-            root.addView(count_view)
+            count_view.setTextSize(12.5)
+            count_view.setTextColor(pal.onPrimaryContainer)
+            if bold_tf is not None:
+                count_view.setTypeface(bold_tf)
+            count_view.setBackground(_m3_shape(pal.primaryContainer, 999, 999, 0))
+            count_view.setPadding(_m3_dp(12), _m3_dp(5), _m3_dp(12), _m3_dp(5))
+            header_row.addView(count_view)
+            root.addView(header_row)
+
+            hint = TextView(activity)
+            hint.setText(self._s("channels_pick_hint"))
+            hint.setTextSize(13.5)
+            hint.setTextColor(pal.onSurfaceVariant)
+            hint.setPadding(0, _m3_dp(4), 0, _m3_dp(12))
+            root.addView(hint)
 
             scr = ScrollView(activity)
+            scr.setVerticalScrollBarEnabled(False)
             lay = LinearLayout(activity)
             lay.setOrientation(LinearLayout.VERTICAL)
             scr.addView(lay)
-            root.addView(scr)
+
+            max_h = _m3_dp(360)
+            try:
+                dm = activity.getResources().getDisplayMetrics()
+                max_h = int(dm.heightPixels * 0.50)
+            except Exception:
+                pass
+            scr_lp = LinearLayout.LayoutParams(-1, -2)
+            scr_lp.bottomMargin = _m3_dp(14)
+            root.addView(scr, scr_lp)
+            try:
+                if len(chats) > 6:
+                    scr_lp.height = max_h
+                    scr.setLayoutParams(scr_lp)
+            except Exception:
+                pass
 
             current = self._get_channels_to_check()
             preserved = [u for u in current if u not in picker_usernames]
@@ -1512,45 +1933,84 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                     pass
 
             row_views = {}
-            for chat in chats:
+            total = len(chats)
+            for idx, chat in enumerate(chats):
                 username = chat["username"]
+                top_r = 20 if idx == 0 else 6
+                bot_r = 20 if idx == total - 1 else 6
+
                 row = LinearLayout(activity)
                 row.setOrientation(LinearLayout.HORIZONTAL)
-                try:
-                    row.setPadding(0, self._dp(8), 0, self._dp(8))
-                    mark = TextView(activity)
-                    left = LinearLayout(activity)
-                    left.setOrientation(LinearLayout.VERTICAL)
-                    title_view = TextView(activity)
-                    title_view.setText(chat["title"])
-                    title_view.setTextSize(15.0)
-                    title_view.setTextColor(self._theme_color("key_dialogTextBlack", 0xFF1C1C1C))
-                    left.addView(title_view)
-                    user_view = TextView(activity)
-                    user_view.setText("@" + username)
-                    user_view.setTextSize(13.0)
-                    user_view.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                    left.addView(user_view)
-                    try:
-                        left_params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
-                    except Exception:
-                        left_params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        try:
-                            left_params.weight = 1.0
-                        except Exception:
-                            pass
-                    row.addView(left, left_params)
-                    row.addView(mark)
-                    row.setOnClickListener(OnClickListener(lambda v, u=username: toggle(u)))
-                except Exception:
-                    pass
-                row_views[username] = (mark, row)
-                lay.addView(row)
+                row.setGravity(Gravity.CENTER_VERTICAL)
+                row.setPadding(_m3_dp(16), _m3_dp(12), _m3_dp(14), _m3_dp(12))
+                row.setClickable(True)
+                row.setFocusable(True)
+
+                left = LinearLayout(activity)
+                left.setOrientation(LinearLayout.VERTICAL)
+                title_view = TextView(activity)
+                title_view.setText(chat["title"])
+                title_view.setTextSize(15.0)
+                title_view.setTextColor(pal.onSurface)
+                if bold_tf is not None:
+                    title_view.setTypeface(bold_tf)
+                left.addView(title_view)
+
+                user_view = TextView(activity)
+                user_view.setText("@" + username)
+                user_view.setTextSize(13.0)
+                user_view.setTextColor(pal.onSurfaceVariant)
+                left.addView(user_view)
+
+                row.addView(left, LinearLayout.LayoutParams(0, -2, 1.0))
+
+                mark = TextView(activity)
+                mark.setGravity(Gravity.CENTER)
+                mark.setTextSize(13.0)
+                if bold_tf is not None:
+                    mark.setTypeface(bold_tf)
+                m_lp = LinearLayout.LayoutParams(_m3_dp(26), _m3_dp(26))
+                m_lp.leftMargin = _m3_dp(10)
+                row.addView(mark, m_lp)
+
+                def _on_toggle(v, u=username):
+                    _m3_haptic(v)
+                    toggle(u)
+
+                row.setOnClickListener(OnClickListener(_on_toggle))
+                row_views[username] = (mark, row, top_r, bot_r)
+
+                r_lp = LinearLayout.LayoutParams(-1, -2)
+                if idx < total - 1:
+                    r_lp.bottomMargin = _m3_dp(3)
+                lay.addView(row, r_lp)
+
+            if not chats:
+                empty_card = LinearLayout(activity)
+                empty_card.setOrientation(LinearLayout.VERTICAL)
+                empty_card.setBackground(_m3_shape(pal.surfaceContainer, 20, 20, pal.outlineVariant))
+                empty_card.setPadding(_m3_dp(18), _m3_dp(18), _m3_dp(18), _m3_dp(18))
+                none_view = TextView(activity)
+                none_view.setText(self._s("channels_none_available"))
+                none_view.setTextSize(14.0)
+                none_view.setTextColor(pal.onSurfaceVariant)
+                none_view.setGravity(Gravity.CENTER)
+                empty_card.addView(none_view)
+                lay.addView(empty_card)
 
             def refresh_marks():
-                for u, (mark, row) in row_views.items():
+                for u, (mark, row, top_r, bot_r) in row_views.items():
                     try:
-                        mark.setText("\u2611" if selected.get(u) else "\u2610")
+                        is_sel = bool(selected.get(u))
+                        if is_sel:
+                            row.setBackground(_m3_ripple(pal.primaryContainer, pal.rippleOnContainer, top_r, bot_r, 0))
+                            mark.setText("\u2713")
+                            mark.setTextColor(pal.onPrimary)
+                            mark.setBackground(_m3_shape(pal.primary, 999, 999, 0))
+                        else:
+                            row.setBackground(_m3_ripple(pal.surfaceContainer, pal.rippleOnSurface, top_r, bot_r, 0))
+                            mark.setText("")
+                            mark.setBackground(_m3_shape(0x00000000, 999, 999, pal.outline))
                     except Exception:
                         pass
 
@@ -1565,27 +2025,50 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             refresh_marks()
             update_count()
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("channels_pick_title"))
-            builder.set_view(root)
+            manual_btn = _m3_pill_button(
+                activity,
+                self._s("channels_pick_manual"),
+                pal.secondaryContainer,
+                pal.onSecondaryContainer,
+                pal.rippleOnSurface,
+                on_click=lambda v: self._open_manual_channels(sheet),
+            )
+            mb_lp = LinearLayout.LayoutParams(-1, -2)
+            mb_lp.bottomMargin = _m3_dp(10)
+            root.addView(manual_btn, mb_lp)
+
+            btn_row = LinearLayout(activity)
+            btn_row.setOrientation(LinearLayout.HORIZONTAL)
+
+            close_btn = _m3_pill_button(
+                activity,
+                self._s("close"),
+                pal.surfaceContainerHigh,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: sheet.dismiss(),
+            )
+            c_lp = LinearLayout.LayoutParams(0, -2, 1.0)
             if chats:
-                builder.set_positive_button(self._s("save"), lambda bld, w: self._save_channels_picker(state, bld))
-            builder.set_neutral_button(self._s("channels_pick_manual"), lambda bld, w: self._open_manual_channels(bld))
-            builder.set_negative_button(self._s("close"), lambda bld, w: bld.dismiss())
+                c_lp.rightMargin = _m3_dp(8)
+            btn_row.addView(close_btn, c_lp)
 
-            if not chats:
-                try:
-                    none_view = TextView(activity)
-                    none_view.setText(self._s("channels_none_available"))
-                    none_view.setTextSize(14.0)
-                    none_view.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                    none_view.setPadding(0, self._dp(8), 0, 0)
-                    lay.addView(none_view)
-                except Exception:
-                    pass
+            if chats:
+                save_btn = _m3_pill_button(
+                    activity,
+                    self._s("save"),
+                    pal.primary,
+                    pal.onPrimary,
+                    pal.rippleOnPrimary,
+                    on_click=lambda v: self._save_channels_picker(state, sheet),
+                )
+                btn_row.addView(save_btn, LinearLayout.LayoutParams(0, -2, 1.0))
 
-            dialog = builder.show()
-            self._results_dialog_holder["dialog"] = dialog
+            root.addView(btn_row, LinearLayout.LayoutParams(-1, -2))
+
+            sheet.setCustomView(root)
+            sheet.show()
+            self._results_dialog_holder["dialog"] = sheet
         except Exception as e:
             log(f"Error showing channels picker: {e}\n{traceback.format_exc()}")
             self._show_channels_dialog()
@@ -1634,44 +2117,71 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if not activity:
                 return
 
-            from android.widget import EditText as AndroidEditText, LinearLayout, ScrollView
+            from android.widget import EditText as AndroidEditText, LinearLayout, TextView
+
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            sheet, root = _m3_create_sheet(activity, pal, focusable=True)
+
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("channels_header"))
+            title_tv.setTextSize(22.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            root.addView(title_tv)
+
+            hint_tv = TextView(activity)
+            hint_tv.setText(self._s("channels_hint"))
+            hint_tv.setTextSize(13.5)
+            hint_tv.setTextColor(pal.onSurfaceVariant)
+            hint_tv.setPadding(0, _m3_dp(4), 0, _m3_dp(12))
+            root.addView(hint_tv)
 
             current = self._get_saved_custom_channels_text()
-
-            scr = ScrollView(activity)
-            lay = LinearLayout(activity)
-            lay.setOrientation(LinearLayout.VERTICAL)
-            lay.setPadding(self._dp(20), self._dp(10), self._dp(20), self._dp(10))
-            scr.addView(lay)
 
             field = AndroidEditText(activity)
             field.setHint(self._s("channels_hint"))
             field.setSingleLine(False)
+            field.setMinLines(3)
             field.setMaxLines(8)
             field.setTextSize(15.0)
             if current:
                 field.setText(current)
-            try:
-                if Theme is not None:
-                    from android.graphics.drawable import GradientDrawable
-                    field.setTextColor(Theme.getColor(Theme.key_chat_messagePanelText))
-                    field.setHintTextColor(Theme.getColor(Theme.key_chat_messagePanelHint))
-                    bg = GradientDrawable()
-                    bg.setColor(Theme.getColor(Theme.key_chat_messagePanelBackground))
-                    bg.setCornerRadius(self._dp(14))
-                    bg.setStroke(self._dp(1), Theme.getColor(Theme.key_chat_messagePanelShadow))
-                    field.setBackground(bg)
-            except Exception:
-                pass
-            field.setPadding(self._dp(16), self._dp(12), self._dp(16), self._dp(12))
-            lay.addView(field)
+            _m3_style_input(field, pal)
+            f_lp = LinearLayout.LayoutParams(-1, -2)
+            f_lp.bottomMargin = _m3_dp(16)
+            root.addView(field, f_lp)
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("channels_header"))
-            builder.set_view(scr)
-            builder.set_negative_button(self._s("cancel"), lambda bld, w: bld.dismiss())
-            builder.set_positive_button(self._s("save"), lambda bld, w: self._save_channels_from_dialog(field, bld))
-            builder.show()
+            btn_row = LinearLayout(activity)
+            btn_row.setOrientation(LinearLayout.HORIZONTAL)
+
+            cancel_btn = _m3_pill_button(
+                activity,
+                self._s("cancel"),
+                pal.surfaceContainerHigh,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: sheet.dismiss(),
+            )
+            c_lp = LinearLayout.LayoutParams(0, -2, 1.0)
+            c_lp.rightMargin = _m3_dp(8)
+            btn_row.addView(cancel_btn, c_lp)
+
+            save_btn = _m3_pill_button(
+                activity,
+                self._s("save"),
+                pal.primary,
+                pal.onPrimary,
+                pal.rippleOnPrimary,
+                on_click=lambda v: self._save_channels_from_dialog(field, sheet),
+            )
+            btn_row.addView(save_btn, LinearLayout.LayoutParams(0, -2, 1.0))
+
+            root.addView(btn_row, LinearLayout.LayoutParams(-1, -2))
+
+            sheet.setCustomView(root)
+            sheet.show()
         except Exception as e:
             log(f"Error showing channels dialog: {e}\n{traceback.format_exc()}")
 
@@ -2034,9 +2544,9 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         cell.setText(title, sub)
                     except Exception:
                         pass
-                cell.setOnClickListener(OnClickListener(lambda v: self._show_results_dialog()))
+                cell.setOnClickListener(OnClickListener(lambda v: (_m3_haptic(v), self._show_results_dialog())))
                 try:
-                    cell.setOnCloseListener(OnClickListener(lambda v, tp=top_panel, c=cell: self._dismiss_banner(tp, c)))
+                    cell.setOnCloseListener(OnClickListener(lambda v, tp=top_panel, c=cell: (_m3_haptic(v), self._dismiss_banner(tp, c))))
                 except Exception:
                     pass
                 try:
@@ -3223,45 +3733,104 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
             def show():
                 try:
-                    builder = AlertDialogBuilder(activity, AlertDialogBuilder.ALERT_TYPE_LOADING)
-                    builder.set_title(self._s("checking_title"))
-                    builder.set_neutral_button(self._s("minimize"), lambda bld, w: self._minimize_check(bld))
-                    builder.set_negative_button(self._s("cancel"), lambda bld, w: self._cancel_check(bld))
-                    msg = getattr(self, "_last_progress_message", None)
-                    if msg:
-                        try:
-                            builder.set_message(msg)
-                        except Exception:
-                            pass
-                    try:
-                        builder.set_cancelable(True)
-                    except Exception:
-                        pass
-                    dialog = builder.show()
-                    self._loading_dialog = dialog
-                    self._loading_builder = builder
-                    try:
-                        if hasattr(dialog, "set_progress"):
-                            dialog.set_progress(self._progress)
-                        elif hasattr(dialog, "setProgress"):
-                            dialog.setProgress(self._progress)
-                        raw = dialog.get_dialog() if hasattr(dialog, "get_dialog") else dialog
-                        if raw and hasattr(raw, "setProgress"):
-                            raw.setProgress(self._progress)
-                    except Exception:
-                        pass
-                    if msg:
-                        try:
-                            raw = dialog.get_dialog() if hasattr(dialog, "get_dialog") else dialog
-                            if raw and hasattr(raw, "setMessage"):
-                                raw.setMessage(msg)
-                        except Exception:
-                            pass
-                    try:
-                        if hasattr(dialog, "set_cancelable"):
-                            dialog.set_cancelable(True)
-                    except Exception:
-                        pass
+                    from android.widget import LinearLayout, TextView
+                    from android.view import Gravity, View as AndroidView
+
+                    self._dismiss_loading_dialog()
+                    pal = _M3Palette.resolve(activity)
+                    bold_tf = _m3_bold()
+                    dlg, card = _m3_create_dialog(activity, pal, cancelable=True)
+
+                    hdr = LinearLayout(activity)
+                    hdr.setOrientation(LinearLayout.HORIZONTAL)
+                    hdr.setGravity(Gravity.CENTER_VERTICAL)
+
+                    title_tv = TextView(activity)
+                    title_tv.setText(self._s("checking_title"))
+                    title_tv.setTextSize(19.0)
+                    title_tv.setTextColor(pal.onSurface)
+                    if bold_tf is not None:
+                        title_tv.setTypeface(bold_tf)
+                    hdr.addView(title_tv, LinearLayout.LayoutParams(0, -2, 1.0))
+
+                    pct = max(0, min(100, int(getattr(self, "_progress", 0) or 0)))
+                    pct_tv = TextView(activity)
+                    pct_tv.setText(f"{pct}%")
+                    pct_tv.setTextSize(12.5)
+                    pct_tv.setTextColor(pal.onPrimaryContainer)
+                    if bold_tf is not None:
+                        pct_tv.setTypeface(bold_tf)
+                    pct_tv.setBackground(_m3_shape(pal.primaryContainer, 999, 999, 0))
+                    pct_tv.setPadding(_m3_dp(10), _m3_dp(4), _m3_dp(10), _m3_dp(4))
+                    hdr.addView(pct_tv)
+
+                    h_lp = LinearLayout.LayoutParams(-1, -2)
+                    h_lp.bottomMargin = _m3_dp(12)
+                    card.addView(hdr, h_lp)
+
+                    msg = getattr(self, "_last_progress_message", None) or self._s("reading_plugins")
+                    msg_tv = TextView(activity)
+                    msg_tv.setText(str(msg))
+                    msg_tv.setTextSize(14.0)
+                    msg_tv.setTextColor(pal.onSurfaceVariant)
+                    m_lp = LinearLayout.LayoutParams(-1, -2)
+                    m_lp.bottomMargin = _m3_dp(14)
+                    card.addView(msg_tv, m_lp)
+
+                    track = LinearLayout(activity)
+                    track.setOrientation(LinearLayout.HORIZONTAL)
+                    track.setBackground(_m3_shape(pal.surfaceContainerHighest, 999, 999, 0))
+                    track_h = _m3_dp(7)
+
+                    bar_fill = AndroidView(activity)
+                    bar_fill.setBackground(_m3_shape(pal.primary, 999, 999, 0))
+                    bar_rest = AndroidView(activity)
+
+                    fill_w = max(4.0, float(pct)) if pct > 0 else 4.0
+                    rest_w = max(0.0, 100.0 - fill_w)
+                    track.addView(bar_fill, LinearLayout.LayoutParams(0, track_h, fill_w))
+                    track.addView(bar_rest, LinearLayout.LayoutParams(0, track_h, rest_w))
+
+                    t_lp = LinearLayout.LayoutParams(-1, track_h)
+                    t_lp.bottomMargin = _m3_dp(20)
+                    card.addView(track, t_lp)
+
+                    btn_row = LinearLayout(activity)
+                    btn_row.setOrientation(LinearLayout.HORIZONTAL)
+
+                    min_btn = _m3_pill_button(
+                        activity,
+                        self._s("minimize"),
+                        pal.secondaryContainer,
+                        pal.onSecondaryContainer,
+                        pal.rippleOnSurface,
+                        on_click=lambda v: self._minimize_check(dlg),
+                    )
+                    min_lp = LinearLayout.LayoutParams(0, -2, 1.0)
+                    min_lp.rightMargin = _m3_dp(8)
+                    btn_row.addView(min_btn, min_lp)
+
+                    cancel_btn = _m3_pill_button(
+                        activity,
+                        self._s("cancel"),
+                        pal.errorBg,
+                        pal.errorFg,
+                        pal.rippleOnError,
+                        on_click=lambda v: self._cancel_check(dlg),
+                    )
+                    btn_row.addView(cancel_btn, LinearLayout.LayoutParams(0, -2, 1.0))
+
+                    card.addView(btn_row, LinearLayout.LayoutParams(-1, -2))
+
+                    self._loading_dialog = dlg
+                    self._loading_builder = None
+                    self._loading_views = {
+                        "msg_tv": msg_tv,
+                        "pct_tv": pct_tv,
+                        "bar_fill": bar_fill,
+                        "bar_rest": bar_rest,
+                    }
+                    dlg.show()
                 except Exception as e:
                     log(f"Error showing loading dialog: {e}")
 
@@ -3276,11 +3845,17 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             pass
         self._loading_dialog = None
         self._loading_builder = None
+        self._loading_views = None
         BulletinHelper.show_info(self._s("minimized_info"))
 
     def _cancel_check(self, dialog):
-        dialog.dismiss()
+        try:
+            dialog.dismiss()
+        except Exception:
+            pass
         self._loading_dialog = None
+        self._loading_builder = None
+        self._loading_views = None
         self._end_check()
         BulletinHelper.show_info(self._s("check_cancelled"))
 
@@ -3290,6 +3865,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 self._loading_dialog.dismiss()
             self._loading_dialog = None
             self._loading_builder = None
+            self._loading_views = None
         except Exception:
             pass
 
@@ -3311,6 +3887,29 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
             def update():
                 try:
+                    views = getattr(self, "_loading_views", None)
+                    if views:
+                        pct = max(0, min(100, int(self._progress)))
+                        try:
+                            views["pct_tv"].setText(f"{pct}%")
+                        except Exception:
+                            pass
+                        try:
+                            views["msg_tv"].setText(str(message))
+                        except Exception:
+                            pass
+                        try:
+                            fill_w = max(4.0, float(pct)) if pct > 0 else 4.0
+                            rest_w = max(0.0, 100.0 - fill_w)
+                            lp_f = views["bar_fill"].getLayoutParams()
+                            lp_r = views["bar_rest"].getLayoutParams()
+                            lp_f.weight = fill_w
+                            lp_r.weight = rest_w
+                            views["bar_fill"].setLayoutParams(lp_f)
+                            views["bar_rest"].setLayoutParams(lp_r)
+                        except Exception:
+                            pass
+                        return
                     dlg = self._loading_dialog
                     if dlg:
                         try:
@@ -3318,17 +3917,13 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                                 dlg.set_progress(self._progress)
                             elif hasattr(dlg, "setProgress"):
                                 dlg.setProgress(self._progress)
-                            raw = dlg.get_dialog() if hasattr(dlg, "get_dialog") else dlg
-                            if raw and hasattr(raw, "setProgress"):
-                                raw.setProgress(self._progress)
                         except Exception:
                             pass
                         try:
-                            raw = dlg.get_dialog() if hasattr(dlg, "get_dialog") else dlg
-                            if raw and hasattr(raw, "setMessage"):
-                                raw.setMessage(message)
-                            elif hasattr(dlg, "set_message"):
+                            if hasattr(dlg, "set_message"):
                                 dlg.set_message(message)
+                            elif hasattr(dlg, "setMessage"):
+                                dlg.setMessage(message)
                         except Exception:
                             pass
                 except Exception:
@@ -3377,13 +3972,62 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             activity = fragment.getParentActivity()
             if not activity:
                 return
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("ignore_this_version"))
-            builder.set_message(self._s("ignore_question"))
-            builder.set_positive_button(self._s("ignore_all_versions"), lambda bld, w: self._apply_ignore(entry, True, bld))
-            builder.set_neutral_button(self._s("ignore_this_version"), lambda bld, w: self._apply_ignore(entry, False, bld))
-            builder.set_negative_button(self._s("cancel"), lambda bld, w: bld.dismiss())
-            builder.show()
+            from android.widget import LinearLayout, TextView
+
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            dlg, card = _m3_create_dialog(activity, pal, cancelable=True)
+
+            title_tv = TextView(activity)
+            title_tv.setText(str(entry.get("name") or entry.get("plugin_id") or self._s("ignore_this_version")))
+            title_tv.setTextSize(19.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            card.addView(title_tv)
+
+            msg_tv = TextView(activity)
+            msg_tv.setText(self._s("ignore_question"))
+            msg_tv.setTextSize(14.0)
+            msg_tv.setTextColor(pal.onSurfaceVariant)
+            msg_tv.setPadding(0, _m3_dp(6), 0, _m3_dp(18))
+            card.addView(msg_tv)
+
+            b1 = _m3_pill_button(
+                activity,
+                self._s("ignore_this_version"),
+                pal.primary,
+                pal.onPrimary,
+                pal.rippleOnPrimary,
+                on_click=lambda v: self._apply_ignore(entry, False, dlg),
+            )
+            b1_lp = LinearLayout.LayoutParams(-1, -2)
+            b1_lp.bottomMargin = _m3_dp(8)
+            card.addView(b1, b1_lp)
+
+            b2 = _m3_pill_button(
+                activity,
+                self._s("ignore_all_versions"),
+                pal.errorBg,
+                pal.errorFg,
+                pal.rippleOnError,
+                on_click=lambda v: self._apply_ignore(entry, True, dlg),
+            )
+            b2_lp = LinearLayout.LayoutParams(-1, -2)
+            b2_lp.bottomMargin = _m3_dp(8)
+            card.addView(b2, b2_lp)
+
+            b3 = _m3_pill_button(
+                activity,
+                self._s("cancel"),
+                pal.surfaceContainerHighest,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: dlg.dismiss(),
+            )
+            card.addView(b3, LinearLayout.LayoutParams(-1, -2))
+
+            dlg.show()
         except Exception as e:
             log(f"Error showing ignore dialog: {e}")
 
@@ -3471,97 +4115,147 @@ class PluginUpdateCheckerPlugin(BasePlugin):
     def _build_ignored_manager(self, activity, dialog_holder=None):
         try:
             from android.widget import LinearLayout, ScrollView, TextView
-            from android.graphics import Typeface
+            from android.view import Gravity
 
             if dialog_holder is None:
                 dialog_holder = self._results_dialog_holder
 
-            root = LinearLayout(activity)
-            root.setOrientation(LinearLayout.VERTICAL)
-            pad = self._dp(16)
-            root.setPadding(pad, pad // 2, pad, pad // 2)
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            sheet, root = _m3_create_sheet(activity, pal, focusable=False)
+
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("ignored_title"))
+            title_tv.setTextSize(22.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            title_tv.setPadding(0, 0, 0, _m3_dp(12))
+            root.addView(title_tv)
 
             scr = ScrollView(activity)
+            scr.setVerticalScrollBarEnabled(False)
             list_layout = LinearLayout(activity)
             list_layout.setOrientation(LinearLayout.VERTICAL)
             scr.addView(list_layout)
-            root.addView(scr)
 
             ignored = self._get_ignored_map()
-            items = sorted(ignored.items())
+            items = [(pid, slot) for pid, slot in sorted(ignored.items()) if isinstance(slot, dict)]
 
-            if not items:
-                empty = TextView(activity)
-                try:
-                    empty.setText(self._s("ignored_empty_list"))
-                    empty.setTextSize(14.0)
-                    empty.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                    empty.setPadding(0, self._dp(8), 0, self._dp(8))
-                except Exception:
-                    pass
-                list_layout.addView(empty)
-
-            for pid, slot in items:
-                if not isinstance(slot, dict):
-                    continue
-                row = LinearLayout(activity)
-                row.setOrientation(LinearLayout.HORIZONTAL)
-                try:
-                    left = LinearLayout(activity)
-                    left.setOrientation(LinearLayout.VERTICAL)
-                    pid_view = TextView(activity)
-                    pid_view.setText(str(pid))
-                    pid_view.setTextSize(15.0)
-                    pid_view.setTextColor(self._theme_color("key_dialogTextBlack", 0xFF1C1C1C))
-                    pid_view.setTypeface(None, Typeface.BOLD)
-                    left.addView(pid_view)
-                    scope = self._ignored_scope_text(pid, slot)
-                    if scope:
-                        scope_view = TextView(activity)
-                        scope_view.setText(scope)
-                        scope_view.setTextSize(13.0)
-                        scope_view.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                        left.addView(scope_view)
-                    try:
-                        left_params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
-                    except Exception:
-                        left_params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        try:
-                            left_params.weight = 1.0
-                        except Exception:
-                            pass
-                    row.addView(left, left_params)
-                except Exception:
-                    pass
-                try:
-                    remove = TextView(activity)
-                    remove.setText("\u274C")
-                    remove.setTextSize(14.0)
-                    remove.setPadding(self._dp(8), 0, 0, 0)
-                    remove.setOnClickListener(OnClickListener(lambda v, p=pid: self._remove_ignored(p)))
-                    row.addView(remove)
-                except Exception:
-                    pass
-                list_layout.addView(row)
-
-            add = TextView(activity)
+            max_h = _m3_dp(340)
             try:
-                add.setText("+ " + self._s("ignored_add"))
-                add.setTextSize(15.0)
-                add.setTextColor(self._theme_color("key_dialogTextLink", 0xFF2F8CE0))
-                add.setPadding(0, self._dp(12), 0, self._dp(4))
-                add.setOnClickListener(OnClickListener(lambda v: self._on_add_ignored()))
+                dm = activity.getResources().getDisplayMetrics()
+                max_h = int(dm.heightPixels * 0.48)
             except Exception:
                 pass
-            list_layout.addView(add)
+            scr_lp = LinearLayout.LayoutParams(-1, max_h if len(items) > 5 else -2)
+            scr_lp.bottomMargin = _m3_dp(14)
+            root.addView(scr, scr_lp)
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("ignored_title"))
-            builder.set_view(root)
-            builder.set_negative_button(self._s("close"), lambda bld, w: bld.dismiss())
-            dialog = builder.show()
-            dialog_holder["dialog"] = dialog
-            return dialog
+            if not items:
+                empty_card = LinearLayout(activity)
+                empty_card.setOrientation(LinearLayout.VERTICAL)
+                empty_card.setBackground(_m3_shape(pal.surfaceContainer, 20, 20, pal.outlineVariant))
+                empty_card.setPadding(_m3_dp(18), _m3_dp(18), _m3_dp(18), _m3_dp(18))
+                empty = TextView(activity)
+                empty.setText(self._s("ignored_empty_list"))
+                empty.setTextSize(14.0)
+                empty.setTextColor(pal.onSurfaceVariant)
+                empty.setGravity(Gravity.CENTER)
+                empty_card.addView(empty)
+                list_layout.addView(empty_card)
+
+            total = len(items)
+            for idx, (pid, slot) in enumerate(items):
+                top_r = 20 if idx == 0 else 6
+                bot_r = 20 if idx == total - 1 else 6
+
+                row = LinearLayout(activity)
+                row.setOrientation(LinearLayout.HORIZONTAL)
+                row.setGravity(Gravity.CENTER_VERTICAL)
+                row.setBackground(_m3_shape(pal.surfaceContainer, top_r, bot_r, 0))
+                row.setPadding(_m3_dp(16), _m3_dp(12), _m3_dp(12), _m3_dp(12))
+
+                left = LinearLayout(activity)
+                left.setOrientation(LinearLayout.VERTICAL)
+                pid_view = TextView(activity)
+                pid_view.setText(str(pid))
+                pid_view.setTextSize(15.0)
+                pid_view.setTextColor(pal.onSurface)
+                if bold_tf is not None:
+                    pid_view.setTypeface(bold_tf)
+                left.addView(pid_view)
+
+                scope = self._ignored_scope_text(pid, slot)
+                if scope:
+                    scope_view = TextView(activity)
+                    scope_view.setText(scope)
+                    scope_view.setTextSize(12.0)
+                    scope_view.setTextColor(pal.onSecondaryContainer)
+                    scope_view.setBackground(_m3_shape(pal.secondaryContainer, 999, 999, 0))
+                    scope_view.setPadding(_m3_dp(10), _m3_dp(3), _m3_dp(10), _m3_dp(3))
+                    s_lp = LinearLayout.LayoutParams(-2, -2)
+                    s_lp.topMargin = _m3_dp(5)
+                    left.addView(scope_view, s_lp)
+
+                row.addView(left, LinearLayout.LayoutParams(0, -2, 1.0))
+
+                remove = TextView(activity)
+                remove.setText("\u2715")
+                remove.setTextSize(13.5)
+                remove.setTextColor(pal.errorFg)
+                if bold_tf is not None:
+                    remove.setTypeface(bold_tf)
+                remove.setGravity(Gravity.CENTER)
+                remove.setBackground(_m3_ripple(pal.errorBg, pal.rippleOnError, 999, 999, 0))
+                remove.setClickable(True)
+                remove.setFocusable(True)
+
+                def _on_rm(v, p=pid):
+                    _m3_haptic(v)
+                    self._remove_ignored(p)
+
+                remove.setOnClickListener(OnClickListener(_on_rm))
+                rm_lp = LinearLayout.LayoutParams(_m3_dp(34), _m3_dp(34))
+                rm_lp.leftMargin = _m3_dp(10)
+                row.addView(remove, rm_lp)
+
+                r_lp = LinearLayout.LayoutParams(-1, -2)
+                if idx < total - 1:
+                    r_lp.bottomMargin = _m3_dp(3)
+                list_layout.addView(row, r_lp)
+
+            btn_row = LinearLayout(activity)
+            btn_row.setOrientation(LinearLayout.HORIZONTAL)
+
+            close_btn = _m3_pill_button(
+                activity,
+                self._s("close"),
+                pal.surfaceContainerHigh,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: sheet.dismiss(),
+            )
+            c_lp = LinearLayout.LayoutParams(0, -2, 1.0)
+            c_lp.rightMargin = _m3_dp(8)
+            btn_row.addView(close_btn, c_lp)
+
+            add_btn = _m3_pill_button(
+                activity,
+                "+ " + self._s("ignored_add"),
+                pal.primary,
+                pal.onPrimary,
+                pal.rippleOnPrimary,
+                on_click=lambda v: self._on_add_ignored(),
+            )
+            btn_row.addView(add_btn, LinearLayout.LayoutParams(0, -2, 1.3))
+
+            root.addView(btn_row, LinearLayout.LayoutParams(-1, -2))
+
+            sheet.setCustomView(root)
+            sheet.show()
+            dialog_holder["dialog"] = sheet
+            return sheet
         except Exception as e:
             log(f"Error building ignored manager: {e}\n{traceback.format_exc()}")
             return None
@@ -3593,61 +4287,122 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 return
 
             from android.widget import LinearLayout, ScrollView, TextView
-            from android.graphics import Typeface
+            from android.view import Gravity
 
-            root = LinearLayout(activity)
-            root.setOrientation(LinearLayout.VERTICAL)
-            pad = self._dp(16)
-            root.setPadding(pad, pad // 2, pad, pad // 2)
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            sheet, root = _m3_create_sheet(activity, pal, focusable=False)
+
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("ignored_pick_title"))
+            title_tv.setTextSize(22.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            root.addView(title_tv)
 
             hint = TextView(activity)
-            try:
-                hint.setText(self._s("ignored_pick_hint"))
-                hint.setTextSize(14.0)
-                hint.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                hint.setPadding(0, self._dp(4), 0, self._dp(8))
-            except Exception:
-                pass
+            hint.setText(self._s("ignored_pick_hint"))
+            hint.setTextSize(13.5)
+            hint.setTextColor(pal.onSurfaceVariant)
+            hint.setPadding(0, _m3_dp(4), 0, _m3_dp(12))
             root.addView(hint)
 
+            sorted_pids = sorted(local.keys(), key=lambda p: str(local[p].get("name") or p).lower())
+
             scr = ScrollView(activity)
+            scr.setVerticalScrollBarEnabled(False)
             lay = LinearLayout(activity)
             lay.setOrientation(LinearLayout.VERTICAL)
             scr.addView(lay)
-            root.addView(scr)
 
-            for pid in sorted(local.keys(), key=lambda p: str(local[p].get("name") or p).lower()):
+            max_h = _m3_dp(360)
+            try:
+                dm = activity.getResources().getDisplayMetrics()
+                max_h = int(dm.heightPixels * 0.50)
+            except Exception:
+                pass
+            scr_lp = LinearLayout.LayoutParams(-1, max_h if len(sorted_pids) > 6 else -2)
+            scr_lp.bottomMargin = _m3_dp(14)
+            root.addView(scr, scr_lp)
+
+            total = len(sorted_pids)
+            for idx, pid in enumerate(sorted_pids):
                 info = local[pid]
-                row = LinearLayout(activity)
-                row.setOrientation(LinearLayout.VERTICAL)
-                try:
-                    row.setPadding(0, self._dp(8), 0, self._dp(8))
-                    name_view = TextView(activity)
-                    name_view.setText(str(info.get("name") or pid))
-                    name_view.setTextSize(15.0)
-                    name_view.setTextColor(self._theme_color("key_dialogTextBlack", 0xFF1C1C1C))
-                    name_view.setTypeface(None, Typeface.BOLD)
-                    row.addView(name_view)
-                    sub_view = TextView(activity)
-                    sub_view.setText(str(pid) + " \u00b7 v" + str(info.get("version", "")))
-                    sub_view.setTextSize(13.0)
-                    sub_view.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-                    row.addView(sub_view)
-                    row.setOnClickListener(OnClickListener(lambda v, e={
-                        "plugin_id": pid,
-                        "name": info.get("name") or pid,
-                        "channel_version": info.get("version"),
-                    }: self._on_ignore_installed(e)))
-                except Exception:
-                    pass
-                lay.addView(row)
+                top_r = 20 if idx == 0 else 6
+                bot_r = 20 if idx == total - 1 else 6
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("ignored_pick_title"))
-            builder.set_view(root)
-            builder.set_negative_button(self._s("cancel"), lambda bld, w: bld.dismiss())
-            dialog = builder.show()
-            self._results_dialog_holder["dialog"] = dialog
+                row = LinearLayout(activity)
+                row.setOrientation(LinearLayout.HORIZONTAL)
+                row.setGravity(Gravity.CENTER_VERTICAL)
+                row.setBackground(_m3_ripple(pal.surfaceContainer, pal.rippleOnSurface, top_r, bot_r, 0))
+                row.setPadding(_m3_dp(16), _m3_dp(12), _m3_dp(16), _m3_dp(12))
+                row.setClickable(True)
+                row.setFocusable(True)
+
+                left = LinearLayout(activity)
+                left.setOrientation(LinearLayout.VERTICAL)
+
+                name_view = TextView(activity)
+                name_view.setText(str(info.get("name") or pid))
+                name_view.setTextSize(15.0)
+                name_view.setTextColor(pal.onSurface)
+                if bold_tf is not None:
+                    name_view.setTypeface(bold_tf)
+                left.addView(name_view)
+
+                sub_view = TextView(activity)
+                sub_view.setText(str(pid))
+                sub_view.setTextSize(12.5)
+                sub_view.setTextColor(pal.onSurfaceVariant)
+                left.addView(sub_view)
+
+                row.addView(left, LinearLayout.LayoutParams(0, -2, 1.0))
+
+                ver_str = str(info.get("version", ""))
+                if ver_str:
+                    ver_pill = TextView(activity)
+                    ver_pill.setText("v" + ver_str)
+                    ver_pill.setTextSize(12.0)
+                    ver_pill.setTextColor(pal.onSecondaryContainer)
+                    if bold_tf is not None:
+                        ver_pill.setTypeface(bold_tf)
+                    ver_pill.setBackground(_m3_shape(pal.secondaryContainer, 999, 999, 0))
+                    ver_pill.setPadding(_m3_dp(10), _m3_dp(4), _m3_dp(10), _m3_dp(4))
+                    vp_lp = LinearLayout.LayoutParams(-2, -2)
+                    vp_lp.leftMargin = _m3_dp(8)
+                    row.addView(ver_pill, vp_lp)
+
+                entry_obj = {
+                    "plugin_id": pid,
+                    "name": info.get("name") or pid,
+                    "channel_version": info.get("version"),
+                }
+
+                def _on_pick(v, e=entry_obj):
+                    _m3_haptic(v)
+                    self._on_ignore_installed(e)
+
+                row.setOnClickListener(OnClickListener(_on_pick))
+
+                r_lp = LinearLayout.LayoutParams(-1, -2)
+                if idx < total - 1:
+                    r_lp.bottomMargin = _m3_dp(3)
+                lay.addView(row, r_lp)
+
+            cancel_btn = _m3_pill_button(
+                activity,
+                self._s("cancel"),
+                pal.surfaceContainerHigh,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: sheet.dismiss(),
+            )
+            root.addView(cancel_btn, LinearLayout.LayoutParams(-1, -2))
+
+            sheet.setCustomView(root)
+            sheet.show()
+            self._results_dialog_holder["dialog"] = sheet
         except Exception as e:
             log(f"Error showing ignored picker: {e}")
 
@@ -3659,13 +4414,62 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             activity = fragment.getParentActivity()
             if not activity:
                 return
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(str(entry.get("name") or entry.get("plugin_id") or ""))
-            builder.set_message(self._s("ignore_question"))
-            builder.set_positive_button(self._s("ignore_all_versions"), lambda bld, w: self._apply_ignore_installed(entry, True, bld))
-            builder.set_neutral_button(self._s("ignore_this_version"), lambda bld, w: self._apply_ignore_installed(entry, False, bld))
-            builder.set_negative_button(self._s("cancel"), lambda bld, w: bld.dismiss())
-            builder.show()
+            from android.widget import LinearLayout, TextView
+
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            dlg, card = _m3_create_dialog(activity, pal, cancelable=True)
+
+            title_tv = TextView(activity)
+            title_tv.setText(str(entry.get("name") or entry.get("plugin_id") or ""))
+            title_tv.setTextSize(19.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            card.addView(title_tv)
+
+            msg_tv = TextView(activity)
+            msg_tv.setText(self._s("ignore_question"))
+            msg_tv.setTextSize(14.0)
+            msg_tv.setTextColor(pal.onSurfaceVariant)
+            msg_tv.setPadding(0, _m3_dp(6), 0, _m3_dp(18))
+            card.addView(msg_tv)
+
+            b1 = _m3_pill_button(
+                activity,
+                self._s("ignore_this_version"),
+                pal.primary,
+                pal.onPrimary,
+                pal.rippleOnPrimary,
+                on_click=lambda v: self._apply_ignore_installed(entry, False, dlg),
+            )
+            b1_lp = LinearLayout.LayoutParams(-1, -2)
+            b1_lp.bottomMargin = _m3_dp(8)
+            card.addView(b1, b1_lp)
+
+            b2 = _m3_pill_button(
+                activity,
+                self._s("ignore_all_versions"),
+                pal.errorBg,
+                pal.errorFg,
+                pal.rippleOnError,
+                on_click=lambda v: self._apply_ignore_installed(entry, True, dlg),
+            )
+            b2_lp = LinearLayout.LayoutParams(-1, -2)
+            b2_lp.bottomMargin = _m3_dp(8)
+            card.addView(b2, b2_lp)
+
+            b3 = _m3_pill_button(
+                activity,
+                self._s("cancel"),
+                pal.surfaceContainerHighest,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: dlg.dismiss(),
+            )
+            card.addView(b3, LinearLayout.LayoutParams(-1, -2))
+
+            dlg.show()
         except Exception as e:
             log(f"Error showing installed ignore dialog: {e}")
 
@@ -3777,68 +4581,146 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
     def _build_results_dialog(self, activity, updates, up_to_date, not_found):
         try:
-            from android.widget import LinearLayout, TextView
-            from android.graphics import Typeface
+            from android.widget import HorizontalScrollView, LinearLayout, TextView
+            from android.view import Gravity
+            from android.text import TextUtils
 
-            root = LinearLayout(activity)
-            root.setOrientation(LinearLayout.VERTICAL)
-            pad = self._dp(16)
-            root.setPadding(pad, pad // 2, pad, pad // 2)
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            sheet, root = _m3_create_sheet(activity, pal, focusable=False)
 
-            tabs_row = LinearLayout(activity)
-            tabs_row.setOrientation(LinearLayout.HORIZONTAL)
-            root.addView(tabs_row)
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("results_title"))
+            title_tv.setTextSize(22.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            title_tv.setPadding(0, 0, 0, _m3_dp(12))
+            root.addView(title_tv)
+
+            tabs_scroll = HorizontalScrollView(activity)
+            tabs_scroll.setFillViewport(True)
+            tabs_scroll.setHorizontalScrollBarEnabled(False)
+            tabs_scroll.setBackground(_m3_shape(pal.surfaceContainer, 999, 999, 0))
+            tabs_scroll.setPadding(_m3_dp(4), _m3_dp(4), _m3_dp(4), _m3_dp(4))
+            tb_lp = LinearLayout.LayoutParams(-1, -2)
+            tb_lp.bottomMargin = _m3_dp(10)
+            root.addView(tabs_scroll, tb_lp)
+
+            tabs_bar = LinearLayout(activity)
+            tabs_bar.setOrientation(LinearLayout.HORIZONTAL)
+            tabs_bar.setGravity(Gravity.CENTER_VERTICAL)
+            tabs_scroll.addView(tabs_bar, LinearLayout.LayoutParams(-1, -2))
 
             content_holder = LinearLayout(activity)
             content_holder.setOrientation(LinearLayout.VERTICAL)
-            root.addView(content_holder)
+            max_h = _m3_dp(380)
+            try:
+                dm = activity.getResources().getDisplayMetrics()
+                max_h = int(dm.heightPixels * 0.52)
+            except Exception:
+                pass
+            ch_lp = LinearLayout.LayoutParams(-1, max_h)
+            ch_lp.bottomMargin = _m3_dp(14)
+            root.addView(content_holder, ch_lp)
 
             tabs = [
-                ("\U0001F504\uFE0F", updates, "tab_updates"),
-                ("\u2754", not_found, "tab_not_found"),
-                ("\u2705", up_to_date, "tab_up_to_date"),
+                ("tab_updates", updates, pal.primaryContainer, pal.onPrimaryContainer, pal.rippleOnContainer),
+                ("tab_not_found", not_found, pal.warnBg, pal.warnFg, _m3_with_alpha(pal.warnFg, 0x26)),
+                ("tab_up_to_date", up_to_date, pal.okBg, pal.okFg, _m3_with_alpha(pal.okFg, 0x26)),
             ]
             tab_views = []
             state = {"index": 0}
 
             def select(index):
                 state["index"] = index
-                for i, tv in enumerate(tab_views):
+                for i, (pill, lbl_tv, cnt_tv) in enumerate(tab_views):
                     active = i == index
+                    _, _, act_bg, act_fg, act_rip = tabs[i]
                     try:
-                        tv.setTextColor(self._theme_color(
-                            "key_dialogTextLink" if active else "key_dialogTextGray",
-                            0xFF2F8CE0 if active else 0xFF8A8A8A))
-                        tv.setTypeface(None, Typeface.BOLD if active else Typeface.NORMAL)
+                        if active:
+                            pill.setBackground(_m3_ripple(act_bg, act_rip, 999, 999, 0))
+                            lbl_tv.setTextColor(act_fg)
+                            cnt_tv.setTextColor(act_fg)
+                            cnt_tv.setBackground(_m3_shape(_m3_with_alpha(act_fg, 0x22), 999, 999, 0))
+                        else:
+                            pill.setBackground(_m3_ripple(0x00000000, pal.rippleOnSurface, 999, 999, 0))
+                            lbl_tv.setTextColor(pal.onSurfaceVariant)
+                            cnt_tv.setTextColor(pal.onSurfaceVariant)
+                            cnt_tv.setBackground(_m3_shape(pal.surfaceContainerHigh, 999, 999, 0))
                     except Exception:
                         pass
                 try:
                     content_holder.removeAllViews()
-                    content_holder.addView(self._make_results_page(activity, index, tabs, select_ignore=self._on_ignore_update, open_entry=self._open_results_entry))
+                    page = self._make_results_page(
+                        activity,
+                        index,
+                        tabs,
+                        pal=pal,
+                        select_ignore=self._on_ignore_update,
+                        open_entry=self._open_results_entry,
+                    )
+                    if page is not None:
+                        content_holder.addView(page, LinearLayout.LayoutParams(-1, -1))
                 except Exception as e:
                     log(f"Error building results page: {e}")
 
-            for index, (emoji, entries, key) in enumerate(tabs):
-                tv = TextView(activity)
-                try:
-                    tv.setText(f"{emoji} {len(entries)}")
-                    tv.setTextSize(16.0)
-                    tv.setPadding(self._dp(10), self._dp(8), self._dp(10), self._dp(8))
-                    tv.setOnClickListener(OnClickListener(lambda v, i=index: select(i)))
-                except Exception:
-                    pass
-                tab_views.append(tv)
-                tabs_row.addView(tv)
+            for index, (key, entries, _, _, _) in enumerate(tabs):
+                pill = LinearLayout(activity)
+                pill.setOrientation(LinearLayout.HORIZONTAL)
+                pill.setGravity(Gravity.CENTER)
+                pill.setPadding(_m3_dp(10), _m3_dp(9), _m3_dp(10), _m3_dp(9))
+                pill.setClickable(True)
+                pill.setFocusable(True)
 
-            select(0)
+                lbl_tv = TextView(activity)
+                lbl_tv.setText(self._s(key))
+                lbl_tv.setTextSize(12.0)
+                lbl_tv.setSingleLine(True)
+                lbl_tv.setMaxLines(1)
+                lbl_tv.setEllipsize(TextUtils.TruncateAt.END)
+                if bold_tf is not None:
+                    lbl_tv.setTypeface(bold_tf)
+                pill.addView(lbl_tv, LinearLayout.LayoutParams(-2, -2))
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("results_title"))
-            builder.set_view(root)
-            builder.set_negative_button(self._s("close"), lambda bld, w: bld.dismiss())
-            dialog = builder.show()
-            self._results_dialog_holder["dialog"] = dialog
-            return dialog
+                cnt_tv = TextView(activity)
+                cnt_tv.setText(str(len(entries)))
+                cnt_tv.setTextSize(11.0)
+                cnt_tv.setSingleLine(True)
+                cnt_tv.setMaxLines(1)
+                cnt_tv.setGravity(Gravity.CENTER)
+                if bold_tf is not None:
+                    cnt_tv.setTypeface(bold_tf)
+                cnt_tv.setPadding(_m3_dp(6), _m3_dp(1), _m3_dp(6), _m3_dp(1))
+                cnt_lp = LinearLayout.LayoutParams(-2, -2)
+                cnt_lp.leftMargin = _m3_dp(5)
+                pill.addView(cnt_tv, cnt_lp)
+
+                def _on_tab(v, i=index):
+                    _m3_haptic(v)
+                    select(i)
+
+                pill.setOnClickListener(OnClickListener(_on_tab))
+                tab_views.append((pill, lbl_tv, cnt_tv))
+                tabs_bar.addView(pill, LinearLayout.LayoutParams(-2, -2, 1.0))
+
+            initial_idx = 0 if updates else (2 if up_to_date else 1)
+            select(initial_idx)
+
+            close_btn = _m3_pill_button(
+                activity,
+                self._s("close"),
+                pal.surfaceContainerHigh,
+                pal.onSurface,
+                pal.rippleOnSurface,
+                on_click=lambda v: sheet.dismiss(),
+            )
+            root.addView(close_btn, LinearLayout.LayoutParams(-1, -2))
+
+            sheet.setCustomView(root)
+            sheet.show()
+            self._results_dialog_holder["dialog"] = sheet
+            return sheet
         except Exception as e:
             log(f"Error building results dialog: {e}\n{traceback.format_exc()}")
             self._show_fallback_results()
@@ -3858,33 +4740,61 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         except Exception as e:
             log(f"Error opening card message: {e}")
 
-    def _make_results_page(self, activity, index, tabs, select_ignore=None, open_entry=None):
+    def _make_results_page(self, activity, index, tabs, pal=None, select_ignore=None, open_entry=None):
         try:
             from android.widget import LinearLayout, ScrollView, TextView
-            from android.graphics import Typeface
+            from android.view import Gravity
 
-            emoji, entries, key = tabs[index]
+            if pal is None:
+                pal = _M3Palette.resolve(activity)
+
+            key, entries = tabs[index][0], tabs[index][1]
             holder = ScrollView(activity)
+            holder.setVerticalScrollBarEnabled(False)
             list_layout = LinearLayout(activity)
             list_layout.setOrientation(LinearLayout.VERTICAL)
-            holder.addView(list_layout)
-
-            desc = TextView(activity)
-            try:
-                desc.setText(self._s(key + "_desc" if entries else key + "_empty"))
-                desc.setTextSize(14.0)
-                desc.setPadding(self._dp(8), self._dp(10), self._dp(8), self._dp(4))
-                desc.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-            except Exception:
-                pass
-            list_layout.addView(desc)
+            holder.addView(list_layout, LinearLayout.LayoutParams(-1, -2))
 
             if not entries:
+                empty_card = LinearLayout(activity)
+                empty_card.setOrientation(LinearLayout.VERTICAL)
+                empty_card.setBackground(_m3_shape(pal.surfaceContainer, 20, 20, pal.outlineVariant))
+                empty_card.setPadding(_m3_dp(20), _m3_dp(22), _m3_dp(20), _m3_dp(22))
+                empty_tv = TextView(activity)
+                empty_tv.setText(self._s(key + "_empty"))
+                empty_tv.setTextSize(14.0)
+                empty_tv.setTextColor(pal.onSurfaceVariant)
+                empty_tv.setGravity(Gravity.CENTER)
+                empty_card.addView(empty_tv)
+                ec_lp = LinearLayout.LayoutParams(-1, -2)
+                ec_lp.topMargin = _m3_dp(6)
+                list_layout.addView(empty_card, ec_lp)
                 return holder
 
-            for entry in entries:
+            desc = TextView(activity)
+            desc.setText(self._s(key + "_desc"))
+            desc.setTextSize(13.5)
+            desc.setTextColor(pal.onSurfaceVariant)
+            desc.setPadding(_m3_dp(4), _m3_dp(4), _m3_dp(4), _m3_dp(10))
+            list_layout.addView(desc)
+
+            total = len(entries)
+            for idx, entry in enumerate(entries):
                 try:
-                    list_layout.addView(self._make_plugin_card(activity, key, entry, select_ignore, open_entry))
+                    top_r = 20 if idx == 0 else 6
+                    bot_r = 20 if idx == total - 1 else 6
+                    card = self._make_plugin_card(
+                        activity,
+                        key,
+                        entry,
+                        select_ignore,
+                        open_entry,
+                        pal=pal,
+                        top_r=top_r,
+                        bot_r=bot_r,
+                        is_last=(idx == total - 1),
+                    )
+                    list_layout.addView(card)
                 except Exception as e:
                     log(f"Error building card: {e}")
             return holder
@@ -3892,138 +4802,150 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             log(f"Error making results page: {e}")
             try:
                 from android.widget import LinearLayout
-                empty_layout = LinearLayout(activity)
-                return empty_layout
+                return LinearLayout(activity)
             except Exception:
                 return None
 
-    def _make_plugin_card(self, activity, kind, entry, select_ignore, open_entry):
+    def _make_plugin_card(self, activity, kind, entry, select_ignore, open_entry, pal=None, top_r=20, bot_r=20, is_last=True):
         from android.widget import LinearLayout, TextView
-        from android.graphics import Typeface
+        from android.view import Gravity
+
+        if pal is None:
+            pal = _M3Palette.resolve(activity)
+        bold_tf = _m3_bold()
+
+        clickable = kind in ("tab_updates", "tab_up_to_date") and open_entry is not None
 
         card = LinearLayout(activity)
         card.setOrientation(LinearLayout.VERTICAL)
-        try:
-            bg = GradientDrawable()
-            bg.setShape(GradientDrawable.RECTANGLE)
-            bg.setCornerRadius(self._dp(12))
-            bg.setColor(self._theme_color("key_dialogBackground", 0xFFFFFFFF))
-            try:
-                bg.setStroke(self._dp(1), self._theme_color("key_dialogBackgroundGray", 0xFFE0E0E0))
-            except Exception:
-                pass
-            card.setBackground(bg)
-        except Exception:
-            pass
-        card.setPadding(self._dp(12), self._dp(10), self._dp(12), self._dp(10))
-
-        from android.widget import LinearLayout as _LL
+        if clickable:
+            card.setBackground(_m3_ripple(pal.surfaceContainer, pal.rippleOnSurface, top_r, bot_r, 0))
+            card.setClickable(True)
+            card.setFocusable(True)
+        else:
+            card.setBackground(_m3_shape(pal.surfaceContainer, top_r, bot_r, 0))
+        card.setPadding(_m3_dp(16), _m3_dp(13), _m3_dp(14), _m3_dp(13))
 
         header_row = LinearLayout(activity)
-        header_row.setOrientation(_LL.HORIZONTAL)
+        header_row.setOrientation(LinearLayout.HORIZONTAL)
+        header_row.setGravity(Gravity.CENTER_VERTICAL)
 
         left_col = LinearLayout(activity)
-        left_col.setOrientation(_LL.VERTICAL)
-
-        title_row = left_col
+        left_col.setOrientation(LinearLayout.VERTICAL)
 
         name_view = TextView(activity)
-        try:
-            name_view.setText(str(entry.get("name") or entry.get("plugin_id") or "?"))
-            name_view.setTextSize(16.0)
-            name_view.setTextColor(self._theme_color("key_dialogTextBlack", 0xFF1C1C1C))
-            name_view.setTypeface(None, Typeface.BOLD)
-        except Exception:
-            pass
+        name_view.setText(str(entry.get("name") or entry.get("plugin_id") or "?"))
+        name_view.setTextSize(15.5)
+        name_view.setTextColor(pal.onSurface)
+        if bold_tf is not None:
+            name_view.setTypeface(bold_tf)
+        left_col.addView(name_view)
 
-        meta_text = ""
-        clickable = False
+        meta_row = LinearLayout(activity)
+        meta_row.setOrientation(LinearLayout.HORIZONTAL)
+        meta_row.setGravity(Gravity.CENTER_VERTICAL)
+        mr_lp = LinearLayout.LayoutParams(-1, -2)
+        mr_lp.topMargin = _m3_dp(6)
+
+        pill_text = ""
+        pill_bg = pal.secondaryContainer
+        pill_fg = pal.onSecondaryContainer
+        channel_text = ""
+
         if kind == "tab_updates":
             try:
-                meta_text = self._s("version_same_line", entry.get("local_version", "?"), entry.get("channel_version", "?"))
+                pill_text = self._s("version_same_line", entry.get("local_version", "?"), entry.get("channel_version", "?"))
+                pill_bg = pal.primaryContainer
+                pill_fg = pal.onPrimaryContainer
                 suffix = self._s("channel_suffix", entry.get("channel_username", ""))
                 if suffix and suffix != "@":
-                    meta_text += "  " + suffix
-                clickable = True
+                    channel_text = suffix
             except Exception:
-                meta_text = ""
+                pass
         elif kind == "tab_up_to_date":
             try:
-                meta_text = str(entry.get("version", ""))
+                v = str(entry.get("version", ""))
+                pill_text = ("v" + v) if v and not v.lower().startswith("v") else v
+                pill_bg = pal.okBg
+                pill_fg = pal.okFg
                 suffix = self._s("channel_suffix", entry.get("channel_username", ""))
                 if suffix and suffix != "@":
-                    meta_text += "  " + suffix
-                clickable = True
+                    channel_text = suffix
             except Exception:
-                meta_text = ""
+                pass
+        else:
+            try:
+                pill_text = self._s("not_found_hint")
+                pill_bg = pal.warnBg
+                pill_fg = pal.warnFg
+            except Exception:
+                pass
 
-        try:
-            title_row.addView(name_view)
-        except Exception:
-            pass
+        if pill_text:
+            badge_tv = TextView(activity)
+            badge_tv.setText(pill_text)
+            badge_tv.setTextSize(12.0)
+            badge_tv.setTextColor(pill_fg)
+            if bold_tf is not None:
+                badge_tv.setTypeface(bold_tf)
+            badge_tv.setBackground(_m3_shape(pill_bg, 999, 999, 0))
+            badge_tv.setPadding(_m3_dp(10), _m3_dp(3), _m3_dp(10), _m3_dp(3))
+            meta_row.addView(badge_tv)
 
-        meta_view = TextView(activity)
-        try:
-            meta_view.setText(meta_text)
-            meta_view.setTextSize(14.0)
-            meta_view.setTextColor(self._theme_color("key_dialogTextGray", 0xFF8A8A8A))
-            left_col.addView(meta_view)
-        except Exception:
-            pass
+        if channel_text:
+            ch_tv = TextView(activity)
+            ch_tv.setText(channel_text)
+            ch_tv.setTextSize(12.5)
+            ch_tv.setTextColor(pal.onSurfaceVariant)
+            ch_lp = LinearLayout.LayoutParams(-2, -2)
+            ch_lp.leftMargin = _m3_dp(8)
+            meta_row.addView(ch_tv, ch_lp)
 
-        cross = None
+        if pill_text or channel_text:
+            left_col.addView(meta_row, mr_lp)
+
+        header_row.addView(left_col, LinearLayout.LayoutParams(0, -2, 1.0))
+
         if kind == "tab_updates" and select_ignore is not None:
             try:
                 cross = TextView(activity)
-                cross.setText("\u274C")
-                cross.setTextSize(14.0)
-                cross.setPadding(self._dp(8), 0, 0, 0)
-                cross.setOnClickListener(OnClickListener(lambda v, e=entry: select_ignore(e)))
-            except Exception:
-                cross = None
+                cross.setText("\u2715")
+                cross.setTextSize(13.5)
+                cross.setTextColor(pal.errorFg)
+                if bold_tf is not None:
+                    cross.setTypeface(bold_tf)
+                cross.setGravity(Gravity.CENTER)
+                cross.setBackground(_m3_ripple(pal.errorBg, pal.rippleOnError, 999, 999, 0))
+                cross.setClickable(True)
+                cross.setFocusable(True)
 
-        try:
-            try:
-                left_params = _LL.LayoutParams(0, _LL.LayoutParams.WRAP_CONTENT, 1.0)
-            except Exception:
-                left_params = _LL.LayoutParams(_LL.LayoutParams.MATCH_PARENT, _LL.LayoutParams.WRAP_CONTENT)
-                try:
-                    left_params.weight = 1.0
-                except Exception:
-                    pass
-            header_row.addView(left_col, left_params)
-        except Exception:
-            header_row.addView(left_col)
-        if cross is not None:
-            try:
-                cross_params = _LL.LayoutParams(_LL.LayoutParams.WRAP_CONTENT, _LL.LayoutParams.WRAP_CONTENT)
-                try:
-                    cross_params.gravity = 16  # CENTER_VERTICAL
-                except Exception:
-                    pass
-                header_row.addView(cross, cross_params)
-            except Exception:
-                header_row.addView(cross)
-        card.addView(header_row)
+                def _on_ign(v, e=entry):
+                    _m3_haptic(v)
+                    select_ignore(e)
 
-        try:
-            if clickable and open_entry is not None:
-                card.setOnClickListener(OnClickListener(lambda v, e=entry: open_entry(e)))
-        except Exception:
-            pass
-
-        try:
-            from android.widget import LinearLayout as _LL
-            params = _LL.LayoutParams(_LL.LayoutParams.MATCH_PARENT, _LL.LayoutParams.WRAP_CONTENT)
-            margin = self._dp(6)
-            try:
-                params.setMargins(margin, margin // 2, margin, margin // 2)
+                cross.setOnClickListener(OnClickListener(_on_ign))
+                c_lp = LinearLayout.LayoutParams(_m3_dp(34), _m3_dp(34))
+                c_lp.leftMargin = _m3_dp(10)
+                header_row.addView(cross, c_lp)
             except Exception:
                 pass
-            card.setLayoutParams(params)
-        except Exception:
-            pass
 
+        card.addView(header_row)
+
+        if clickable:
+            try:
+                def _on_card(v, e=entry):
+                    _m3_haptic(v)
+                    open_entry(e)
+
+                card.setOnClickListener(OnClickListener(_on_card))
+            except Exception:
+                pass
+
+        params = LinearLayout.LayoutParams(-1, -2)
+        if not is_last:
+            params.bottomMargin = _m3_dp(3)
+        card.setLayoutParams(params)
         return card
 
     def _open_message(self, channel_id, message_id):
@@ -4090,11 +5012,44 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 BulletinHelper.show_info(str(message)[:100])
                 return
 
-            builder = AlertDialogBuilder(activity)
-            builder.set_title(self._s("plugin_name"))
-            builder.set_message(str(message))
-            builder.set_positive_button(self._s("ok"), lambda bld, w: bld.dismiss())
-            builder.show()
+            from android.widget import LinearLayout, ScrollView, TextView
+
+            pal = _M3Palette.resolve(activity)
+            bold_tf = _m3_bold()
+            dlg, card = _m3_create_dialog(activity, pal, cancelable=True)
+
+            title_tv = TextView(activity)
+            title_tv.setText(self._s("plugin_name"))
+            title_tv.setTextSize(19.0)
+            title_tv.setTextColor(pal.onSurface)
+            if bold_tf is not None:
+                title_tv.setTypeface(bold_tf)
+            title_tv.setPadding(0, 0, 0, _m3_dp(10))
+            card.addView(title_tv)
+
+            scr = ScrollView(activity)
+            scr.setVerticalScrollBarEnabled(False)
+            msg_tv = TextView(activity)
+            msg_tv.setText(str(message))
+            msg_tv.setTextSize(14.5)
+            msg_tv.setTextColor(pal.onSurfaceVariant)
+            msg_tv.setLineSpacing(float(_m3_dp(3)), 1.0)
+            scr.addView(msg_tv)
+            scr_lp = LinearLayout.LayoutParams(-1, -2)
+            scr_lp.bottomMargin = _m3_dp(18)
+            card.addView(scr, scr_lp)
+
+            ok_btn = _m3_pill_button(
+                activity,
+                self._s("ok"),
+                pal.primary,
+                pal.onPrimary,
+                pal.rippleOnPrimary,
+                on_click=lambda v: dlg.dismiss(),
+            )
+            card.addView(ok_btn, LinearLayout.LayoutParams(-1, -2))
+
+            dlg.show()
         except Exception as e:
             log(f"Error showing result dialog: {e}")
             BulletinHelper.show_info(str(message)[:100])
