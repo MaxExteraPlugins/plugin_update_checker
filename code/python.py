@@ -104,7 +104,7 @@ __id__ = "plugin_update_checker"
 __name__ = "Plugin Update Checker"
 __description__ = "Checking for updates for your installed plugins from multiple channels."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.4.4"
+__version__ = "3.4.6"
 __icon__ = "MaxExteraPluginsStickers/24"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.5.1"
@@ -211,6 +211,13 @@ STRINGS = {
         "ignore_all_versions": "Ignore all versions of this plugin",
         "ignore_this_version": "Ignore only this version",
         "ignored_bulletin": "Update ignored",
+        "update_all": "Update all",
+        "updating_all_title": "Updating plugins",
+        "updating_progress": "Updating {}/{}: {}...",
+        "preparing_update": "Preparing {}...",
+        "update_all_done": "Updated {} plugin(s)",
+        "update_all_partial": "Updated: {}, failed: {}",
+        "update_download_failed": "Failed to download plugin file",
     },
     "ru": {
         "plugin_name": "Проверка обновлений плагинов",
@@ -312,6 +319,13 @@ STRINGS = {
         "ignore_all_versions": "Игнорировать все версии данного плагина",
         "ignore_this_version": "Игнорировать только эту версию",
         "ignored_bulletin": "Обновление игнорируется",
+        "update_all": "Обновить все",
+        "updating_all_title": "Обновление плагинов",
+        "updating_progress": "Обновление {}/{}: {}...",
+        "preparing_update": "Подготовка {}...",
+        "update_all_done": "Обновлено плагинов: {}",
+        "update_all_partial": "Обновлено: {}, ошибок: {}",
+        "update_download_failed": "Не удалось загрузить файл плагина",
     }
 }
 
@@ -3050,6 +3064,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         with self._lock:
             self._checking = False
         self._wait_pending = False
+        self._updating_all = False
         self._session += 1
 
     def _session_changed(self):
@@ -3338,6 +3353,13 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         for entry in self._all_channel_files:
             try:
                 if entry.get("cached"):
+                    try:
+                        if self._file_loader is not None and entry.get("document") is not None:
+                            fp = self._file_loader.getPathToAttach(entry["document"])
+                            if fp is not None and fp.exists() and fp.length() > 0:
+                                entry["file_path"] = str(fp)
+                    except Exception:
+                        pass
                     self._record_channel_result(entry, entry.get("version"), entry.get("name") or entry["filename"], entry.get("plugin_id"))
                     continue
                 key = (entry["channel_username"], entry["filename"], entry["doc_id"])
@@ -3458,6 +3480,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                     if full_content and full_content != content:
                         meta = self._parse_plugin_metadata(full_content)
             if meta and meta.get("id") and meta.get("version"):
+                entry["file_path"] = str(file_path)
                 self._record_channel_result(entry, meta["version"], meta.get("name") or meta["id"], meta["id"])
                 return
         except Exception as e:
@@ -3539,6 +3562,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                     "channel_username": entry["channel_username"],
                     "message_id": entry["message_id"],
                     "filename": entry["filename"],
+                    "file_path": entry.get("file_path"),
                 }
             try:
                 channel_cache = self._new_cache_entries.setdefault(entry["channel_username"], {})
@@ -3607,6 +3631,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                             "channel_id": channel_info["channel_id"],
                             "channel_username": channel_info["channel_username"],
                             "message_id": channel_info["message_id"],
+                            "file_path": channel_info.get("file_path"),
                         })
                     else:
                         up_to_date.append({
@@ -4862,6 +4887,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         pal=pal,
                         select_ignore=self._on_ignore_update,
                         open_entry=self._open_results_entry,
+                        install_entry=self._on_install_single_update,
                     )
                     if page is not None:
                         content_holder.addView(page, LinearLayout.LayoutParams(-1, -1))
@@ -4910,6 +4936,19 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             initial_idx = 0 if updates else (2 if up_to_date else 1)
             select(initial_idx)
 
+            if updates:
+                update_all_btn = _m3_pill_button(
+                    activity,
+                    self._s("update_all"),
+                    pal.primary,
+                    pal.onPrimary,
+                    pal.rippleOnPrimary,
+                    on_click=lambda v: self._on_update_all_click(),
+                )
+                ua_lp = LinearLayout.LayoutParams(-1, -2)
+                ua_lp.bottomMargin = _m3_dp(8)
+                root.addView(update_all_btn, ua_lp)
+
             close_btn = _m3_pill_button(
                 activity,
                 self._s("close"),
@@ -4932,6 +4971,278 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._dismiss_results_dialog()
         self._open_card_message(entry)
 
+    def _resolve_entry_file_sync(self, entry, timeout_s=25.0):
+        try:
+            fp = entry.get("file_path")
+            if fp and os.path.isfile(str(fp)) and os.path.getsize(str(fp)) > 0:
+                return str(fp), None
+        except Exception:
+            pass
+
+        channel_id = entry.get("channel_id")
+        channel_username = entry.get("channel_username") or ""
+        message_id = entry.get("message_id")
+        if message_id is None or (channel_id is None and not channel_username):
+            return None, self._s("update_download_failed")
+
+        done_ev = threading.Event()
+        result = {"path": None, "error": None}
+
+        def finish(path, err):
+            result["path"] = path
+            result["error"] = err
+            done_ev.set()
+
+        def poll_doc(file_loader, doc, msg, deadline):
+            while not done_ev.is_set() and time.time() <= deadline:
+                try:
+                    fpath = file_loader.getPathToAttach(doc)
+                    if fpath is not None and fpath.exists():
+                        expected = max(int(getattr(doc, "size", 0) or 0), 1)
+                        if fpath.length() >= expected:
+                            entry["file_path"] = str(fpath)
+                            finish(str(fpath), None)
+                            return
+                except Exception:
+                    pass
+                time.sleep(0.3)
+            if not done_ev.is_set():
+                finish(None, self._s("update_download_failed"))
+
+        def fetch_msg(cid, access_hash):
+            try:
+                from java.util import ArrayList
+                from java.lang import Integer as JInteger
+                req = TLRPC.TL_channels_getMessages()
+                inp = TLRPC.TL_inputChannel()
+                inp.channel_id = int(cid)
+                inp.access_hash = int(access_hash)
+                req.channel = inp
+                req.id = ArrayList()
+                req.id.add(JInteger(int(message_id)))
+
+                def on_msgs(resp, err):
+                    try:
+                        if err is not None or resp is None:
+                            finish(None, self._error_text(err, self._s("update_download_failed")))
+                            return
+                        msgs = getattr(resp, "messages", None)
+                        if msgs is None or msgs.size() == 0:
+                            finish(None, self._s("update_download_failed"))
+                            return
+                        target_msg = None
+                        for i in range(int(msgs.size())):
+                            m = msgs.get(i)
+                            if int(getattr(m, "id", 0)) == int(message_id):
+                                target_msg = m
+                                break
+                        if target_msg is None:
+                            target_msg = msgs.get(0)
+                        media = getattr(target_msg, "media", None)
+                        doc = getattr(media, "document", None) if media is not None else None
+                        if doc is None:
+                            finish(None, self._s("update_download_failed"))
+                            return
+                        fl = get_file_loader()
+                        if fl is None:
+                            finish(None, self._s("update_download_failed"))
+                            return
+                        fpath = fl.getPathToAttach(doc)
+                        if fpath is not None and fpath.exists():
+                            expected = max(int(getattr(doc, "size", 0) or 0), 1)
+                            if fpath.length() >= expected:
+                                entry["file_path"] = str(fpath)
+                                finish(str(fpath), None)
+                                return
+                        p_high = getattr(FileLoader, "PRIORITY_HIGH", 1)
+                        fl.loadFile(doc, target_msg, p_high, 0)
+                        threading.Thread(
+                            target=poll_doc,
+                            args=(fl, doc, target_msg, time.time() + timeout_s),
+                            daemon=True,
+                        ).start()
+                    except Exception as ex:
+                        log(f"Error handling fetched plugin message: {ex}")
+                        finish(None, self._s("update_download_failed"))
+
+                self._send_tg_request(req, on_msgs)
+            except Exception as ex:
+                log(f"Error fetching plugin message: {ex}")
+                finish(None, self._s("update_download_failed"))
+
+        try:
+            mc = get_messages_controller()
+            chat = mc.getChat(int(channel_id)) if (mc is not None and channel_id is not None) else None
+            ah = getattr(chat, "access_hash", 0) if chat is not None else 0
+            if chat is not None and int(getattr(chat, "id", 0) or 0) > 0 and ah:
+                fetch_msg(int(chat.id), int(ah))
+            elif channel_username:
+                req = TLRPC.TL_contacts_resolveUsername()
+                req.username = str(channel_username).lstrip("@")
+
+                def on_res(resp, err):
+                    try:
+                        if err is not None or resp is None:
+                            finish(None, self._s("update_download_failed"))
+                            return
+                        chats = getattr(resp, "chats", None)
+                        if chats is None or chats.size() == 0:
+                            finish(None, self._s("update_download_failed"))
+                            return
+                        if mc is not None:
+                            mc.putChats(chats, False)
+                        c = chats.get(0)
+                        fetch_msg(int(c.id), int(c.access_hash))
+                    except Exception:
+                        finish(None, self._s("update_download_failed"))
+
+                self._send_tg_request(req, on_res)
+            else:
+                return None, self._s("update_download_failed")
+        except Exception as ex:
+            log(f"Error resolving entry file: {ex}")
+            return None, self._s("update_download_failed")
+
+        done_ev.wait(timeout_s + 5.0)
+        return result["path"], result["error"]
+
+    def _on_install_single_update(self, entry):
+        if getattr(self, "_installing_update", False):
+            return
+        self._installing_update = True
+        name = str(entry.get("name") or entry.get("plugin_id") or "")
+
+        try:
+            fp = entry.get("file_path")
+            if fp and os.path.isfile(str(fp)) and os.path.getsize(str(fp)) > 0:
+                self._installing_update = False
+                self._open_standard_install_dialog(str(fp))
+                return
+        except Exception:
+            pass
+
+        BulletinHelper.show_info(self._s("preparing_update", name))
+
+        def work():
+            try:
+                path, err = self._resolve_entry_file_sync(entry)
+            except Exception as ex:
+                path, err = None, str(ex)
+            finally:
+                self._installing_update = False
+
+            if path:
+                run_on_ui_thread(lambda p=path: self._open_standard_install_dialog(p))
+            else:
+                msg = err or self._s("update_download_failed")
+                run_on_ui_thread(lambda m=msg: BulletinHelper.show_error(m))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_standard_install_dialog(self, file_path):
+        try:
+            fragment = get_last_fragment()
+            if not fragment:
+                return
+            if jclass is None:
+                return
+            PluginsController = jclass("com.exteragram.messenger.plugins.PluginsController")
+            ctrl = PluginsController.getInstance()
+            if ctrl is None:
+                return
+            self._dismiss_results_dialog()
+            try:
+                ctrl.showInstallDialog(fragment, str(file_path), True)
+            except Exception:
+                ctrl.showInstallDialog(fragment, str(file_path))
+        except Exception as e:
+            log(f"Error opening standard install dialog: {e}\n{traceback.format_exc()}")
+            BulletinHelper.show_error(self._s("update_download_failed"))
+
+    def _on_update_all_click(self):
+        if getattr(self, "_updating_all", False):
+            return
+        updates = list(getattr(self, "_updates", []) or [])
+        if not updates:
+            return
+        self._updating_all = True
+        self._dismiss_results_dialog()
+
+        self._silent_mode = False
+        self._progress = 0
+        self._progress_ts = 0
+        self._last_progress_message = self._s("updating_all_title")
+        self._show_loading_dialog()
+
+        def work():
+            updated = 0
+            failed = 0
+            try:
+                ordered = sorted(updates, key=lambda u: 1 if u.get("plugin_id") == __id__ else 0)
+                total = len(ordered)
+                PluginsController = jclass("com.exteragram.messenger.plugins.PluginsController")
+                FileCls = jclass("java.io.File")
+                CallbackCls = jclass("org.telegram.messenger.Utilities$Callback")
+                ctrl = PluginsController.getInstance()
+
+                class _InstallCb(dynamic_proxy(CallbackCls)):
+                    def __init__(self, ev, box):
+                        super().__init__()
+                        self._ev = ev
+                        self._box = box
+
+                    def run(self, err):
+                        self._box["err"] = err
+                        self._ev.set()
+
+                for idx, entry in enumerate(ordered):
+                    if not getattr(self, "_updating_all", False):
+                        break
+                    name = str(entry.get("name") or entry.get("plugin_id") or "")
+                    pct = max(1, int((idx * 100) / max(total, 1)))
+                    self._set_progress(pct, self._s("updating_progress", idx + 1, total, name), force=True)
+
+                    path, err = self._resolve_entry_file_sync(entry)
+                    if not path:
+                        failed += 1
+                        continue
+
+                    try:
+                        engine = ctrl.getPluginEngine(FileCls(path))
+                        if engine is None:
+                            failed += 1
+                            continue
+                        ev = threading.Event()
+                        box = {"err": None}
+                        cb = _InstallCb(ev, box)
+                        engine.loadPluginFromFile(path, None, cb)
+                        ev.wait(20.0)
+                        if box["err"]:
+                            log(f"loadPluginFromFile error for {name}: {box['err']}")
+                            failed += 1
+                        else:
+                            updated += 1
+                    except Exception as ex:
+                        log(f"Update all item error ({name}): {ex}")
+                        failed += 1
+            except Exception as e:
+                log(f"Update all fatal error: {e}\n{traceback.format_exc()}")
+            finally:
+                self._updating_all = False
+
+            try:
+                self._reconcile_stored_updates()
+            except Exception:
+                pass
+            run_on_ui_thread(self._dismiss_loading_dialog)
+            run_on_ui_thread(self._inject_icon_now)
+            if failed == 0:
+                run_on_ui_thread(lambda u=updated: BulletinHelper.show_success(self._s("update_all_done", u)))
+            else:
+                run_on_ui_thread(lambda u=updated, f=failed: BulletinHelper.show_info(self._s("update_all_partial", u, f)))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _open_card_message(self, entry):
         try:
             channel_id = entry.get("channel_id")
@@ -4943,7 +5254,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         except Exception as e:
             log(f"Error opening card message: {e}")
 
-    def _make_results_page(self, activity, index, tabs, pal=None, select_ignore=None, open_entry=None):
+    def _make_results_page(self, activity, index, tabs, pal=None, select_ignore=None, open_entry=None, install_entry=None):
         try:
             from android.widget import LinearLayout, ScrollView, TextView
             from android.view import Gravity
@@ -4992,6 +5303,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         entry,
                         select_ignore,
                         open_entry,
+                        install_entry=install_entry,
                         pal=pal,
                         top_r=top_r,
                         bot_r=bot_r,
@@ -5009,7 +5321,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             except Exception:
                 return None
 
-    def _make_plugin_card(self, activity, kind, entry, select_ignore, open_entry, pal=None, top_r=20, bot_r=20, is_last=True):
+    def _make_plugin_card(self, activity, kind, entry, select_ignore, open_entry, install_entry=None, pal=None, top_r=20, bot_r=20, is_last=True):
         from android.widget import LinearLayout, TextView
         from android.view import Gravity
 
@@ -5109,6 +5421,32 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
         header_row.addView(left_col, LinearLayout.LayoutParams(0, -2, 1.0))
 
+        if kind == "tab_updates" and install_entry is not None:
+            try:
+                from android.widget import ImageView
+                dl_btn = ImageView(activity)
+                R_drawable = jclass("org.telegram.messenger.R$drawable") if jclass is not None else None
+                dl_res = getattr(R_drawable, "msg_download", 0) if R_drawable is not None else 0
+                if dl_res:
+                    dl_btn.setImageResource(dl_res)
+                dl_btn.setColorFilter(pal.onPrimaryContainer)
+                dl_btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
+                dl_btn.setPadding(_m3_dp(7), _m3_dp(7), _m3_dp(7), _m3_dp(7))
+                dl_btn.setBackground(_m3_ripple(pal.primaryContainer, pal.rippleOnContainer, 999, 999, 0))
+                dl_btn.setClickable(True)
+                dl_btn.setFocusable(True)
+
+                def _on_dl(v, e=entry):
+                    _m3_haptic(v)
+                    install_entry(e)
+
+                dl_btn.setOnClickListener(OnClickListener(_on_dl))
+                d_lp = LinearLayout.LayoutParams(_m3_dp(34), _m3_dp(34))
+                d_lp.leftMargin = _m3_dp(8)
+                header_row.addView(dl_btn, d_lp)
+            except Exception:
+                pass
+
         if kind == "tab_updates" and select_ignore is not None:
             try:
                 cross = TextView(activity)
@@ -5128,7 +5466,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
                 cross.setOnClickListener(OnClickListener(_on_ign))
                 c_lp = LinearLayout.LayoutParams(_m3_dp(34), _m3_dp(34))
-                c_lp.leftMargin = _m3_dp(10)
+                c_lp.leftMargin = _m3_dp(8)
                 header_row.addView(cross, c_lp)
             except Exception:
                 pass
