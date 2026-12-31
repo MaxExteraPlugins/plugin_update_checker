@@ -104,7 +104,7 @@ __id__ = "plugin_update_checker"
 __name__ = "Plugin Update Checker"
 __description__ = "Checking for updates for your installed plugins from multiple channels."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.4.7"
+__version__ = "3.4.10"
 __icon__ = "MaxExteraPluginsStickers/24"
 __min_version__ = "13.1.1"
 __app_version__ = ">=12.5.1"
@@ -116,6 +116,8 @@ STRINGS = {
         "check_button": "Check for updates",
         "auto_check": "Check on startup",
         "auto_check_sub": "Silently check when app starts, notify only if updates found",
+        "scan_in_background": "Scan in background",
+        "scan_in_background_sub": "Continue an active check when the app is minimized and show results on return",
         "channels_header": "Channels",
         "channels_hint": "Channels separated by spaces",
         "channels_edit": "Change channels",
@@ -224,6 +226,8 @@ STRINGS = {
         "check_button": "Проверить обновления",
         "auto_check": "Проверять при запуске",
         "auto_check_sub": "Тихо проверять при запуске приложения, уведомлять только если есть обновления",
+        "scan_in_background": "Сканировать в фоне",
+        "scan_in_background_sub": "Продолжать проверку при сворачивании клиента и показать результат при возвращении",
         "channels_header": "Каналы",
         "channels_hint": "Каналы через пробел",
         "channels_edit": "Изменить каналы",
@@ -329,7 +333,12 @@ STRINGS = {
     }
 }
 
-DEFAULT_CHANNELS_TEXT = "@exteraPluginsSup @PESSDES_Plugins @RnPlugins @swagnonher @ytilities @MaxExteraPlugins"
+DEFAULT_CHANNELS_TEXT = (
+    "@exteraPluginsSup @MaxExteraPlugins @swagnonher @RnPlugins "
+    "@QuantaPlugins @meeownnews @ytilities @CactusPlugins "
+    "@anivPlugins @zwyPlugins @shikaatuxplugins @bleizixPlugins "
+    "@PESSDES_Plugins @TheDotted"
+)
 
 CACHE_FILE_NAME = "plugin_update_checker_cache.json"
 CACHE_VERSION = 2
@@ -338,10 +347,11 @@ HISTORY_PAGE_LIMIT = 100
 MAX_HISTORY_PAGES = 200
 MAX_DEEP_SCAN_PAGES = 200
 
-POLL_INTERVAL_MS = 300
-FILES_PER_POLL = 8
-MAX_CONCURRENT_DOWNLOADS = 3
-MAX_DOWNLOAD_ATTEMPTS = 75
+MAX_CONCURRENT_CHANNELS = 3
+POLL_INTERVAL_MS = 180
+FILES_PER_POLL = 16
+MAX_CONCURRENT_DOWNLOADS = 6
+MAX_DOWNLOAD_ATTEMPTS = 100
 RELOAD_EVERY_ATTEMPTS = 20
 
 CONNECTION_POLL_MS = 2000
@@ -1541,8 +1551,28 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             self._author_helper.on_event(event_type)
         try:
             ev_name = str(event_type).upper()
-            if "RESUME" in ev_name or "START" in ev_name:
-                if getattr(self, "_updates", None):
+            if "PAUSE" in ev_name or "STOP" in ev_name:
+                self._app_in_background = True
+                if getattr(self, "_checking", False) and not bool(self.get_setting("scan_in_background", True)):
+                    self._end_check()
+                    run_on_ui_thread(self._dismiss_loading_dialog)
+            elif "RESUME" in ev_name or "START" in ev_name:
+                self._app_in_background = False
+                if getattr(self, "_pending_results_on_resume", False):
+                    pending_silent = bool(getattr(self, "_pending_results_silent", False))
+                    self._pending_results_on_resume = False
+                    self._pending_results_silent = False
+                    def _show_deferred():
+                        try:
+                            self._dismiss_loading_dialog()
+                            if not pending_silent:
+                                self._show_results_dialog()
+                            if self._updates:
+                                self._show_updates_bulletin()
+                        except Exception as ex:
+                            log(f"Error showing deferred results: {ex}")
+                    run_on_ui_thread(_show_deferred, 250)
+                elif getattr(self, "_updates", None):
                     run_on_queue(self._reconcile_stored_updates, WORK_QUEUE, 300)
         except Exception:
             pass
@@ -1552,6 +1582,12 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._author_helper.on_load()
         self._checking = False
         self._silent_mode = False
+        self._app_in_background = False
+        self._pending_results_on_resume = False
+        self._pending_results_silent = False
+        self._channel_queue = deque()
+        self._active_channel_states = {}
+        self._completed_channels_count = 0
         self._lock = threading.Lock()
         self._loading_dialog = None
         self._progress = 0
@@ -1565,6 +1601,8 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._last_scan_exists = False
         self._session = 0
         self._session_at_start = 0
+        self._request_token = 0
+        self._current_offset_id = 0
         self._auto_check_pending = False
         self._wait_pending = False
         self._conn_delegate = None
@@ -1681,6 +1719,12 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 default=False,
                 subtext=self._s("auto_check_sub"),
                 link_alias="auto_check_updates"
+            ),
+            Switch(
+                key="scan_in_background",
+                text=self._s("scan_in_background"),
+                default=True,
+                subtext=self._s("scan_in_background_sub"),
             ),
             Switch(
                 key="show_badge",
@@ -1989,6 +2033,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                                 plugin_ref.set_setting("custom_channels", text)
                             except Exception:
                                 pass
+                        plugin_ref._invalidate_full_scan()
                         run_on_ui_thread(lambda: BulletinHelper.show_info(plugin_ref._s("channels_saved")))
                     except Exception as ex:
                         log(f"Error in TG channels picker delegate: {ex}\n{traceback.format_exc()}")
@@ -2284,6 +2329,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                     self.set_setting("custom_channels", text)
                 except Exception:
                     pass
+            self._invalidate_full_scan()
             try:
                 dialog.dismiss()
             except Exception:
@@ -2385,11 +2431,18 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 self.set_setting("custom_channels", text)
             except Exception:
                 pass
+        self._invalidate_full_scan()
         try:
             dialog.dismiss()
         except Exception:
             pass
         BulletinHelper.show_info(self._s("channels_saved"))
+
+    def _invalidate_full_scan(self):
+        try:
+            self.set_setting("last_full_scan_ts", 0)
+        except Exception:
+            pass
 
     def _load_stored_updates(self):
         try:
@@ -2981,6 +3034,8 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 self._incremental_since = max(0, int(last_ts - INCREMENTAL_SLACK_S))
         self._fetch_mode = "search"
         self._deep_scan_started = False
+        self._pending_results_on_resume = False
+        self._pending_results_silent = False
         self._new_cache_entries = {}
         self._updates = []
         self._up_to_date = []
@@ -2988,6 +3043,9 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._channel_plugins = {}
         self._channel_statuses = {}
         self._all_channel_files = []
+        self._channel_queue = deque()
+        self._active_channel_states = {}
+        self._completed_channels_count = 0
         self._pending_downloads = deque()
         self._in_flight = {}
         self._poll_scheduled = False
@@ -3023,9 +3081,8 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
         self._channels_to_check = channels
         self._total_channels = len(channels)
-        self._current_channel_index = 0
         self._set_progress(5, self._s("found_plugins", len(local_plugins), self._total_channels))
-        self._resolve_next_channel()
+        self._start_channel_queue(channels)
 
     def _end_check(self):
         with self._lock:
@@ -3047,54 +3104,89 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 log(f"send_request fallback failed: {e}\n{traceback.format_exc()}")
                 raise
 
-    def _schedule_channel_watchdog(self, channel, step_name, timeout_s=30.0):
-        expected_session = self._session
-        expected_index = self._current_channel_index
-        def watchdog():
-            if self._session != expected_session or self._current_channel_index != expected_index:
-                return
-            log(f"Channel request timeout for @{channel} during {step_name}")
-            self._current_channel_error = "timeout"
-            self._finish_current_channel()
-        run_on_queue(watchdog, WORK_QUEUE, int(timeout_s * 1000.0))
+    def _start_channel_queue(self, channels):
+        with self._lock:
+            self._channel_queue = deque(
+                {
+                    "username": ch,
+                    "index": idx,
+                    "channel_id": 0,
+                    "access_hash": 0,
+                    "messages": [],
+                    "error": None,
+                    "pages": 0,
+                    "offset_id": 0,
+                    "token": 0,
+                    "done": False,
+                }
+                for idx, ch in enumerate(channels)
+            )
+            self._active_channel_states = {}
+            self._completed_channels_count = 0
+            self._total_channels = len(channels)
+        self._pump_channel_queue()
 
-    def _resolve_next_channel(self):
+    def _pump_channel_queue(self):
         if self._session_changed():
             return
-        if self._current_channel_index >= len(self._channels_to_check):
+        to_start = []
+        all_done = False
+        with self._lock:
+            while len(self._active_channel_states) < MAX_CONCURRENT_CHANNELS and self._channel_queue:
+                st = self._channel_queue.popleft()
+                self._active_channel_states[st["username"]] = st
+                to_start.append(st)
+            if not self._channel_queue and not self._active_channel_states:
+                all_done = True
+        for st in to_start:
+            self._resolve_channel_state(st)
+        if all_done:
             self._start_downloading_all_files()
+
+    def _schedule_state_watchdog(self, state, step_name, expected_token, timeout_s=30.0):
+        expected_session = self._session
+
+        def watchdog():
+            if self._session != expected_session or state.get("done") or state.get("token") != expected_token:
+                return
+            log(f"Channel request timeout for @{state['username']} during {step_name}")
+            state["error"] = "timeout"
+            self._finish_channel_state(state)
+        run_on_queue(watchdog, WORK_QUEUE, int(timeout_s * 1000.0))
+
+    def _resolve_channel_state(self, state):
+        if self._session_changed() or state.get("done"):
             return
-
-        channel = self._channels_to_check[self._current_channel_index]
-        self._current_channel_username = channel
-        self._current_channel_fetched_messages = []
-        self._current_channel_error = None
-        self._current_channel_pages = 0
-
+        channel = state["username"]
+        with self._lock:
+            done_n = self._completed_channels_count
+        total = max(self._total_channels, 1)
         if self._fetch_mode == "history":
-            chan_pct = PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * self._current_channel_index / max(self._total_channels, 1))
-            self._set_progress(chan_pct, self._s("deep_scan_channel", channel, self._current_channel_index + 1, self._total_channels))
+            chan_pct = PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * done_n / total)
+            self._set_progress(chan_pct, self._s("deep_scan_channel", channel, min(done_n + 1, total), total))
         else:
-            chan_pct = PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * self._current_channel_index / max(self._total_channels, 1))
-            self._set_progress(chan_pct, self._s("resolving_channel", channel, self._current_channel_index + 1, self._total_channels))
+            chan_pct = PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * done_n / total)
+            self._set_progress(chan_pct, self._s("resolving_channel", channel, min(done_n + 1, total), total))
 
-        self._schedule_channel_watchdog(channel, "resolve")
+        state["token"] += 1
+        req_token = state["token"]
+        self._schedule_state_watchdog(state, "resolve", req_token)
         try:
             req = TLRPC.TL_contacts_resolveUsername()
             req.username = channel
-            self._send_tg_request(req, self._on_channel_resolved)
+            self._send_tg_request(req, lambda r, e, s=state, tok=req_token: self._on_channel_resolved(s, r, e, tok))
         except Exception as e:
             log(f"Error resolving channel {channel}: {e}\n{traceback.format_exc()}")
-            self._current_channel_error = "resolve error"
-            self._finish_current_channel()
+            state["error"] = "resolve error"
+            self._finish_channel_state(state)
 
-    def _on_channel_resolved(self, response, error):
-        if self._session_changed():
+    def _on_channel_resolved(self, state, response, error, req_token):
+        if self._session_changed() or state.get("done") or state.get("token") != req_token:
             return
         try:
             if error is not None or response is None:
-                self._current_channel_error = self._error_text(error, "resolve failed")
-                self._finish_current_channel()
+                state["error"] = self._error_text(error, "resolve failed")
+                self._finish_channel_state(state)
                 return
 
             chats = getattr(response, "chats", None)
@@ -3107,51 +3199,56 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
             if chats is None or chats.size() == 0:
                 if users is not None and users.size() > 0:
-                    self._current_channel_error = "not a channel (bot or user)"
+                    state["error"] = "not a channel (bot or user)"
                 else:
-                    self._current_channel_error = "no access, join the channel if it is private"
-                self._finish_current_channel()
+                    state["error"] = "no access, join the channel if it is private"
+                self._finish_channel_state(state)
                 return
 
             channel = chats.get(0)
-            self._current_channel_id = channel.id
-            self._current_channel_access_hash = channel.access_hash
+            state["channel_id"] = channel.id
+            state["access_hash"] = channel.access_hash
 
-            frac = (self._current_channel_index + 0.4) / max(self._total_channels, 1)
+            with self._lock:
+                done_n = self._completed_channels_count
+            frac = min((done_n + 0.4) / max(self._total_channels, 1), 1.0)
             if self._fetch_mode == "history":
                 chan_pct = PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * frac)
             else:
                 chan_pct = PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * frac)
-            self._set_progress(chan_pct, self._s("searching_channel", self._current_channel_username))
-            self._fetch_channel_documents(0)
+            self._set_progress(chan_pct, self._s("searching_channel", state["username"]))
+            self._fetch_channel_documents(state, 0)
 
         except Exception as e:
             log(f"Error in channel resolution: {e}\n{traceback.format_exc()}")
-            self._current_channel_error = "resolve error"
-            self._finish_current_channel()
+            state["error"] = "resolve error"
+            self._finish_channel_state(state)
 
-    def _fetch_channel_documents(self, offset_id):
-        if self._session_changed():
+    def _fetch_channel_documents(self, state, offset_id):
+        if self._session_changed() or state.get("done"):
             return
-        self._current_channel_pages += 1
+        state["pages"] += 1
+        state["offset_id"] = int(offset_id or 0)
         if self._fetch_mode == "history":
-            if self._current_channel_pages > MAX_DEEP_SCAN_PAGES:
-                self._current_channel_error = "too many history pages"
-                self._finish_current_channel()
+            if state["pages"] > MAX_DEEP_SCAN_PAGES:
+                state["error"] = "too many history pages"
+                self._finish_channel_state(state)
                 return
-        elif self._current_channel_pages > MAX_HISTORY_PAGES:
-            self._current_channel_error = "too many search pages"
-            self._finish_current_channel()
+        elif state["pages"] > MAX_HISTORY_PAGES:
+            state["error"] = "too many search pages"
+            self._finish_channel_state(state)
             return
 
-        frac = (self._current_channel_index + 0.4) / max(self._total_channels, 1)
+        with self._lock:
+            done_n = self._completed_channels_count
+        frac = min((done_n + 0.4) / max(self._total_channels, 1), 1.0)
         try:
             peer = TLRPC.TL_inputPeerChannel()
-            peer.channel_id = self._current_channel_id
-            peer.access_hash = self._current_channel_access_hash
+            peer.channel_id = state["channel_id"]
+            peer.access_hash = state["access_hash"]
 
             if self._fetch_mode == "history":
-                self._set_progress(PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * frac), self._s("deep_scan_page", self._current_channel_username, self._current_channel_pages))
+                self._set_progress(PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * frac), self._s("deep_scan_page", state["username"], state["pages"]))
                 req = TLRPC.TL_messages_getHistory()
                 req.peer = peer
                 req.offset_id = offset_id
@@ -3162,7 +3259,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 req.min_id = 0
                 req.hash = 0
             else:
-                self._set_progress(PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * frac), self._s("searching_page", self._current_channel_username, self._current_channel_pages))
+                self._set_progress(PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * frac), self._s("searching_page", state["username"], state["pages"]))
                 req = TLRPC.TL_messages_search()
                 req.limit = HISTORY_PAGE_LIMIT
                 # empty query + document filter returns every document in
@@ -3185,62 +3282,84 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 req.flags = 0
                 req.peer = peer
 
-            self._schedule_channel_watchdog(self._current_channel_username, f"fetch page {self._current_channel_pages}")
-            self._send_tg_request(req, self._on_documents_fetched)
+            state["token"] += 1
+            req_token = state["token"]
+            self._schedule_state_watchdog(state, f"fetch page {state['pages']}", req_token)
+            self._send_tg_request(req, lambda r, e, s=state, tok=req_token: self._on_documents_fetched(s, r, e, tok))
         except Exception as e:
             log(f"Error searching documents: {e}\n{traceback.format_exc()}")
-            self._current_channel_error = "search failed"
-            self._finish_current_channel()
+            state["error"] = "search failed"
+            self._finish_channel_state(state)
 
-    def _on_documents_fetched(self, response, error):
-        if self._session_changed():
+    def _on_documents_fetched(self, state, response, error, req_token):
+        if self._session_changed() or state.get("done") or state.get("token") != req_token:
             return
         try:
             if error is not None or response is None:
-                self._current_channel_error = self._error_text(error, "search failed")
-                self._finish_current_channel()
+                state["error"] = self._error_text(error, "search failed")
+                self._finish_channel_state(state)
                 return
 
             messages = response.messages
             if messages is None:
-                self._finish_current_channel()
+                self._finish_channel_state(state)
                 return
 
             size = messages.size()
             if size > 0:
                 for i in range(size):
-                    self._current_channel_fetched_messages.append(messages.get(i))
+                    state["messages"].append(messages.get(i))
 
             if size >= HISTORY_PAGE_LIMIT:
-                last_id = messages.get(size - 1).id
-                self._fetch_channel_documents(last_id)
+                last_id = int(messages.get(size - 1).id)
+                prev_offset = int(state.get("offset_id", 0) or 0)
+                if last_id <= 0 or (prev_offset > 0 and last_id >= prev_offset):
+                    self._finish_channel_state(state)
+                    return
+                self._fetch_channel_documents(state, last_id)
             else:
-                self._finish_current_channel()
+                self._finish_channel_state(state)
 
         except Exception as e:
             log(f"Error processing search results: {e}")
-            self._current_channel_error = "search parse error"
-            self._finish_current_channel()
+            state["error"] = "search parse error"
+            self._finish_channel_state(state)
 
-    def _finish_current_channel(self):
+    def _finish_channel_state(self, state):
         if self._session_changed():
             return
+        with self._lock:
+            if state.get("done"):
+                return
+            state["done"] = True
+            state["token"] += 1
+            self._active_channel_states.pop(state["username"], None)
+            self._completed_channels_count += 1
+            done_n = self._completed_channels_count
         try:
-            username = self._current_channel_username or ""
-            files = self._collect_current_channel_files()
-            self._channel_statuses[username] = {
-                "error": self._current_channel_error,
-                "files": len(files),
-            }
+            username = state["username"] or ""
+            files = self._collect_channel_files(state)
+            with self._lock:
+                self._channel_statuses[username] = {
+                    "error": state.get("error"),
+                    "files": len(files),
+                }
+            total = max(self._total_channels, 1)
+            if self._fetch_mode == "history":
+                pct = PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * done_n / total)
+            else:
+                pct = PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * done_n / total)
+            self._set_progress(pct, self._s("searching_channel", username))
         except Exception as e:
             log(f"Error finishing channel: {e}")
-        self._current_channel_index += 1
-        self._resolve_next_channel()
+        self._pump_channel_queue()
 
-    def _collect_current_channel_files(self):
+    def _collect_channel_files(self, state):
         seen = {}
+        username = state.get("username") or ""
+        channel_id = state.get("channel_id") or 0
         try:
-            for msg in self._current_channel_fetched_messages:
+            for msg in state.get("messages", []):
                 media = getattr(msg, "media", None)
                 if media is None:
                     continue
@@ -3261,17 +3380,17 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         "doc_id": int(doc.id),
                         "date": int(getattr(msg, "date", 0) or 0),
                         "message_id": int(msg.id),
-                        "channel_id": self._current_channel_id,
-                        "channel_username": self._current_channel_username or "",
+                        "channel_id": channel_id,
+                        "channel_username": username,
                         "document": doc,
                         "message": msg,
                     }
         except Exception as e:
             log(f"Error collecting channel files: {e}")
 
-        username = self._current_channel_username or ""
         old_channel_cache = self._cache_data.get("channels", {}).get(username, {})
 
+        collected = []
         for _key, e in seen.items():
             cached = None
             docs_cache = old_channel_cache.get(e["filename"])
@@ -3286,7 +3405,10 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 e["name"] = cached.get("name") or ""
             else:
                 e["cached"] = False
-            self._all_channel_files.append(e)
+            collected.append(e)
+        if collected:
+            with self._lock:
+                self._all_channel_files.extend(collected)
 
         return seen
 
@@ -3554,15 +3676,15 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._finalize_triggered = True
         self._finalize_all_channels()
 
-    def _begin_deep_scan(self):
+    def _begin_deep_scan(self, target_channels=None):
         if self._session_changed():
+            return
+        channels = list(target_channels) if target_channels is not None else list(self._channels_to_check)
+        if not channels:
             return
         self._deep_scan_started = True
         self._fetch_mode = "history"
-        self._current_channel_index = 0
-        self._current_channel_fetched_messages = []
-        self._current_channel_error = None
-        self._current_channel_pages = 0
+        self._incremental_since = 0
         self._pending_downloads = deque()
         self._in_flight = {}
         self._poll_scheduled = False
@@ -3572,7 +3694,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         self._download_failures = 0
 
         self._set_progress(PROGRESS_DEEP_INTRO, self._s("deep_scan_phase"))
-        self._resolve_next_channel()
+        self._start_channel_queue(channels)
 
     def _finalize_all_channels(self):
         try:
@@ -3620,16 +3742,25 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             self._not_found = not_found
 
             if not_found and not self._deep_scan_started:
-                deep_scan_allowed = not self._silent_mode
-                if not deep_scan_allowed:
-                    try:
-                        last_deep = float(self.get_setting("last_deep_scan_ts", 0) or 0)
-                    except Exception:
-                        last_deep = 0.0
-                    deep_scan_allowed = time.time() - last_deep >= DEEP_SCAN_MIN_INTERVAL_S
-                if deep_scan_allowed:
-                    self._begin_deep_scan()
-                    return
+                errored_channels = [
+                    ch for ch, st in (self._channel_statuses or {}).items()
+                    if (st or {}).get("error")
+                ]
+                # Only fall back to expensive getHistory deep scan for channels
+                # that errored during document search, or when the first pass
+                # was incremental (silent check with min_date > 0).
+                if errored_channels or self._incremental_since > 0:
+                    targets = errored_channels if errored_channels else list(self._channels_to_check)
+                    deep_scan_allowed = not self._silent_mode
+                    if not deep_scan_allowed:
+                        try:
+                            last_deep = float(self.get_setting("last_deep_scan_ts", 0) or 0)
+                        except Exception:
+                            last_deep = 0.0
+                        deep_scan_allowed = time.time() - last_deep >= DEEP_SCAN_MIN_INTERVAL_S
+                    if deep_scan_allowed and targets:
+                        self._begin_deep_scan(targets)
+                        return
 
             if self._deep_scan_started:
                 try:
@@ -3643,7 +3774,11 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             run_on_ui_thread(self._inject_icon_now)
             self._last_scan_exists = True
 
-            if self._silent_mode:
+            if getattr(self, "_app_in_background", False) and bool(self.get_setting("scan_in_background", True)):
+                self._pending_results_on_resume = True
+                self._pending_results_silent = bool(self._silent_mode)
+                run_on_ui_thread(self._dismiss_loading_dialog)
+            elif self._silent_mode:
                 if updates:
                     run_on_ui_thread(self._show_updates_bulletin)
             else:
@@ -3655,7 +3790,8 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
             try:
                 self.set_setting("last_check_ts", time.time())
-                if self._silent_mode and self._incremental_since == 0:
+                all_channels_ok = all(not (st or {}).get("error") for st in (self._channel_statuses or {}).values())
+                if self._incremental_since == 0 and all_channels_ok:
                     self.set_setting("last_full_scan_ts", time.time())
             except Exception:
                 pass
@@ -3719,6 +3855,47 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                             plugins[pid] = info
             except Exception:
                 pass
+
+        # Also include all plugins known to PluginsController (both enabled
+        # and disabled) so disabled plugins are never missed regardless of
+        # file name or location.
+        try:
+            if jclass is not None:
+                PluginsController = jclass("com.exteragram.messenger.plugins.PluginsController")
+                ctrl = PluginsController.getInstance()
+                if ctrl is not None:
+                    ctrl_plugins = ctrl.getPlugins()
+                    if ctrl_plugins is not None:
+                        it = ctrl_plugins.values().iterator()
+                        while it.hasNext():
+                            p = it.next()
+                            if p is None:
+                                continue
+                            pid = str(p.getId() or "").strip()
+                            if not pid:
+                                continue
+                            name = str(p.getName() or pid)
+                            ver = str(p.getVersion() or "0")
+                            path = ""
+                            try:
+                                path = str(ctrl.getPluginPath(pid) or "")
+                            except Exception:
+                                path = ""
+                            existing = plugins.get(pid)
+                            if existing is None:
+                                plugins[pid] = {
+                                    "name": name,
+                                    "version": ver,
+                                    "path": path,
+                                }
+                            else:
+                                if (not existing.get("path")) and path:
+                                    existing["path"] = path
+                                if self._version_is_newer(ver, str(existing.get("version", ""))):
+                                    existing["version"] = ver
+                                    existing["name"] = name
+        except Exception as e:
+            log(f"Error reading PluginsController plugins: {e}")
         return plugins
 
     def _parse_plugin_metadata(self, source):
@@ -5182,7 +5359,10 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                         ev = threading.Event()
                         box = {"err": None}
                         cb = _InstallCb(ev, box)
-                        engine.loadPluginFromFile(path, None, cb)
+                        try:
+                            engine.loadPluginFromFile(path, None, cb, None)
+                        except TypeError:
+                            engine.loadPluginFromFile(path, None, cb)
                         ev.wait(20.0)
                         if box["err"]:
                             log(f"loadPluginFromFile error for {name}: {box['err']}")
