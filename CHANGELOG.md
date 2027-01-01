@@ -1,3 +1,7 @@
+## v3.4.11
+• все TL-запросы и структуры (`resolveUsername`, `inputPeerChannel`, `getHistory`, `search`, `inputMessagesFilterDocument`, `channels_getMessages`, `inputChannel`) переведены на `TLMethod_*` / `TLGen_*` с fallback на `TLRPC$*`
+• исправлена загрузка обновлений на 13.5.0: `channels_getMessages.id` теперь передаёт `TLGen_InputMessage_inputMessageID` вместо `Integer`
+
 ## v3.4.10
 • ускорена проверка обновлений: каналы сканируются параллельно, файлы загружаются быстрее, убран лишний повторный обход всей истории
 • добавлена настройка «Сканировать в фоне» — при сворачивании клиента проверка продолжится, а результат покажется при возвращении

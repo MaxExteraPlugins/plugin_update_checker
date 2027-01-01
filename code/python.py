@@ -20,6 +20,28 @@ except Exception:
 from org.telegram.tgnet import TLRPC
 from org.telegram.ui import ChatActivity
 
+def _tl_cls_compat(*names):
+    from java import jclass as _jc
+    for _n in names:
+        try:
+            _c = _jc(_n)
+            if _c is not None:
+                return _c
+        except Exception:
+            pass
+    return None
+
+
+def _tl_new_compat(*names):
+    _c = _tl_cls_compat(*names)
+    if _c is None:
+        return None
+    try:
+        return _c()
+    except Exception:
+        return None
+
+
 from android_utils import log, run_on_ui_thread
 
 try:
@@ -104,7 +126,7 @@ __id__ = "plugin_update_checker"
 __name__ = "Plugin Update Checker"
 __description__ = "Checking for updates for your installed plugins from multiple channels."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.4.10"
+__version__ = "3.4.11"
 __icon__ = "MaxExteraPluginsStickers/24"
 __min_version__ = "13.1.1"
 __app_version__ = ">=12.5.1"
@@ -1041,8 +1063,9 @@ class AuthorChannelHelper:
     def _resolve_channel_in_telegram(self, username: str):
         try:
             from org.telegram.messenger import UserConfig, MessagesController
-            from org.telegram.tgnet import TLRPC, ConnectionsManager
+            from org.telegram.tgnet import ConnectionsManager
             from client_utils import RequestCallback
+            from java import jclass as _jclass
             clean_user = str(username or "").lstrip("@")
             if not clean_user:
                 return
@@ -1050,7 +1073,17 @@ class AuthorChannelHelper:
             mc = MessagesController.getInstance(acc)
             if not mc:
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = None
+            for _cls_name in ("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername"):
+                try:
+                    _c = _jclass(_cls_name)
+                    if _c is not None:
+                        req = _c()
+                        break
+                except Exception:
+                    pass
+            if req is None:
+                return
             req.username = clean_user
             helper_ref = self
             def _on_resolved(response, error):
@@ -3172,7 +3205,9 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         req_token = state["token"]
         self._schedule_state_watchdog(state, "resolve", req_token)
         try:
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = _tl_new_compat("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
+            if req is None:
+                raise RuntimeError("resolveUsername unavailable")
             req.username = channel
             self._send_tg_request(req, lambda r, e, s=state, tok=req_token: self._on_channel_resolved(s, r, e, tok))
         except Exception as e:
@@ -3243,13 +3278,17 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             done_n = self._completed_channels_count
         frac = min((done_n + 0.4) / max(self._total_channels, 1), 1.0)
         try:
-            peer = TLRPC.TL_inputPeerChannel()
+            peer = _tl_new_compat("org.telegram.tlgen.TLGen_InputPeer_inputPeerChannel", "org.telegram.tgnet.TLRPC$TL_inputPeerChannel")
+            if peer is None:
+                raise RuntimeError("inputPeerChannel unavailable")
             peer.channel_id = state["channel_id"]
             peer.access_hash = state["access_hash"]
 
             if self._fetch_mode == "history":
                 self._set_progress(PROGRESS_DEEP_BASE + int(PROGRESS_DEEP_SPAN * frac), self._s("deep_scan_page", state["username"], state["pages"]))
-                req = TLRPC.TL_messages_getHistory()
+                req = _tl_new_compat("org.telegram.tlgen.TLMethod_messages_getHistory", "org.telegram.tgnet.TLRPC$TL_messages_getHistory")
+                if req is None:
+                    raise RuntimeError("getHistory unavailable")
                 req.peer = peer
                 req.offset_id = offset_id
                 req.offset_date = 0
@@ -3260,14 +3299,16 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 req.hash = 0
             else:
                 self._set_progress(PROGRESS_SEARCH_BASE + int(PROGRESS_SEARCH_SPAN * frac), self._s("searching_page", state["username"], state["pages"]))
-                req = TLRPC.TL_messages_search()
+                req = _tl_new_compat("org.telegram.tlgen.TLMethod_messages_search", "org.telegram.tgnet.TLRPC$TL_messages_search")
+                if req is None:
+                    raise RuntimeError("search unavailable")
                 req.limit = HISTORY_PAGE_LIMIT
                 # empty query + document filter returns every document in
                 # the channel regardless of caption text (server-side search
                 # matches captions, not file names); .plugin files are
                 # filtered locally by file name
                 req.q = ""
-                req.filter = TLRPC.TL_inputMessagesFilterDocument()
+                req.filter = _tl_new_compat("org.telegram.tlgen.TLGen_MessagesFilter_inputMessagesFilterDocument", "org.telegram.tgnet.TLRPC$TL_inputMessagesFilterDocument")
                 req.min_date = self._incremental_since
                 req.max_date = 0
                 req.offset_id = offset_id
@@ -5157,13 +5198,21 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             try:
                 from java.util import ArrayList
                 from java.lang import Integer as JInteger
-                req = TLRPC.TL_channels_getMessages()
-                inp = TLRPC.TL_inputChannel()
+                req = _tl_new_compat("org.telegram.tlgen.TLMethod_channels_getMessages", "org.telegram.tgnet.TLRPC$TL_channels_getMessages")
+                inp = _tl_new_compat("org.telegram.tlgen.TLGen_InputChannel_inputChannel", "org.telegram.tgnet.TLRPC$TL_inputChannel")
+                if req is None or inp is None:
+                    finish(None, self._s("update_download_failed"))
+                    return
                 inp.channel_id = int(cid)
                 inp.access_hash = int(access_hash)
                 req.channel = inp
                 req.id = ArrayList()
-                req.id.add(JInteger(int(message_id)))
+                _im = _tl_new_compat("org.telegram.tlgen.TLGen_InputMessage_inputMessageID")
+                if _im is not None and req.getClass().getName().startswith("org.telegram.tlgen."):
+                    _im.id = int(message_id)
+                    req.id.add(_im)
+                else:
+                    req.id.add(JInteger(int(message_id)))
 
                 def on_msgs(resp, err):
                     try:
@@ -5221,7 +5270,10 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if chat is not None and int(getattr(chat, "id", 0) or 0) > 0 and ah:
                 fetch_msg(int(chat.id), int(ah))
             elif channel_username:
-                req = TLRPC.TL_contacts_resolveUsername()
+                req = _tl_new_compat("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
+                if req is None:
+                    finish(None, self._s("update_download_failed"))
+                    return
                 req.username = str(channel_username).lstrip("@")
 
                 def on_res(resp, err):
