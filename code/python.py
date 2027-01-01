@@ -126,7 +126,7 @@ __id__ = "plugin_update_checker"
 __name__ = "Plugin Update Checker"
 __description__ = "Checking for updates for your installed plugins from multiple channels."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.4.11"
+__version__ = "3.4.13"
 __icon__ = "MaxExteraPluginsStickers/24"
 __min_version__ = "13.1.1"
 __app_version__ = ">=12.5.1"
@@ -375,6 +375,7 @@ FILES_PER_POLL = 16
 MAX_CONCURRENT_DOWNLOADS = 6
 MAX_DOWNLOAD_ATTEMPTS = 100
 RELOAD_EVERY_ATTEMPTS = 20
+MAX_TIER2_DOWNLOADS = 120
 
 CONNECTION_POLL_MS = 2000
 CONNECTION_WAIT_TIMEOUT_S = 45.0
@@ -3350,8 +3351,20 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             if size > 0:
                 for i in range(size):
                     state["messages"].append(messages.get(i))
-
+            state["total_fetched"] = int(state.get("total_fetched", 0)) + size
+            total_count = int(getattr(response, "count", 0) or 0)
             if size >= HISTORY_PAGE_LIMIT:
+                state["short_streak"] = 0
+            else:
+                state["short_streak"] = int(state.get("short_streak", 0)) + 1
+
+            should_continue = False
+            if size >= HISTORY_PAGE_LIMIT:
+                should_continue = True
+            elif size > 0 and total_count > 0 and state["total_fetched"] < total_count and state["short_streak"] < 3:
+                should_continue = True
+
+            if should_continue:
                 last_id = int(messages.get(size - 1).id)
                 prev_offset = int(state.get("offset_id", 0) or 0)
                 if last_id <= 0 or (prev_offset > 0 and last_id >= prev_offset):
@@ -3380,6 +3393,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         try:
             username = state["username"] or ""
             files = self._collect_channel_files(state)
+            log(f"Channel @{username}: {len(state.get('messages', []))} msgs, {len(files)} plugin files, pages={state.get('pages', 0)}, err={state.get('error')}")
             with self._lock:
                 self._channel_statuses[username] = {
                     "error": state.get("error"),
@@ -3453,6 +3467,51 @@ class PluginUpdateCheckerPlugin(BasePlugin):
 
         return seen
 
+    def _norm_match_token(self, text):
+        try:
+            return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+        except Exception:
+            return ""
+
+    def _build_local_match_tokens(self):
+        tokens = set()
+        for pid, info in (self._local_plugins or {}).items():
+            for raw in (pid, (info or {}).get("name"), os.path.splitext(os.path.basename(str((info or {}).get("path") or "")))[0]):
+                t = self._norm_match_token(raw)
+                if len(t) >= 3:
+                    tokens.add(t)
+        return tokens
+
+    def _entry_matches_local(self, entry, tokens):
+        if not tokens:
+            return True
+        fname_stem = os.path.splitext(str(entry.get("filename") or ""))[0]
+        fn_norm = self._norm_match_token(fname_stem)
+        msg = entry.get("message")
+        cap_raw = ""
+        try:
+            cap_raw = str(getattr(msg, "message", "") or "")
+        except Exception:
+            cap_raw = ""
+        cap_norm = self._norm_match_token(cap_raw)
+        for tok in tokens:
+            if tok and (tok in fn_norm or (cap_norm and tok in cap_norm)):
+                return True
+        return False
+
+    def _get_downloaded_file_path(self, file_loader, doc):
+        if file_loader is None or doc is None:
+            return None
+        expected = max(int(getattr(doc, "size", 0) or 0), 1)
+        for use_cache in (False, True):
+            try:
+                fp = file_loader.getPathToAttach(doc, use_cache) if use_cache else file_loader.getPathToAttach(doc)
+                if fp is not None and fp.exists() and fp.length() >= expected:
+                    return fp
+            except Exception:
+                continue
+        return None
+
     def _start_downloading_all_files(self):
         if self._session_changed():
             return
@@ -3462,6 +3521,8 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             self._file_loader = None
 
         self._pending_downloads = deque()
+        self._tier2_downloads = deque()
+        self._tier2_started = False
         self._in_flight = {}
         self._poll_scheduled = False
         self._finalize_triggered = False
@@ -3473,24 +3534,26 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             self._download_progress_base = PROGRESS_DL1_BASE
             self._download_progress_span = PROGRESS_DL1_SPAN
 
-        # the same file name can carry different plugin versions in other
-        # channels and even in other messages of the same channel, so every
-        # unique document (channel, filename, doc_id) is queued, the newest
-        # message being kept per document; the best version overall is then
-        # chosen by _record_channel_result, and identical documents shared
-        # across channels (forwards, same doc_id) are downloaded only once
+        # First process all cached entries (0 network cost), then check any
+        # uncached files already present on disk (0 network cost). Remaining
+        # downloads are prioritized so files matching installed plugins (by
+        # filename or caption) are downloaded newest-first in Stage 1; other
+        # uncached files are deferred to Stage 2 (and only fetched if some
+        # installed plugins remain not found).
         best_entries = {}
+        cached_count = 0
         for entry in self._all_channel_files:
             try:
                 if entry.get("cached"):
                     try:
                         if self._file_loader is not None and entry.get("document") is not None:
-                            fp = self._file_loader.getPathToAttach(entry["document"])
-                            if fp is not None and fp.exists() and fp.length() > 0:
+                            fp = self._get_downloaded_file_path(self._file_loader, entry["document"])
+                            if fp is not None:
                                 entry["file_path"] = str(fp)
                     except Exception:
                         pass
                     self._record_channel_result(entry, entry.get("version"), entry.get("name") or entry["filename"], entry.get("plugin_id"))
+                    cached_count += 1
                     continue
                 key = (entry["channel_username"], entry["filename"], entry["doc_id"])
                 current = best_entries.get(key)
@@ -3499,6 +3562,11 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             except Exception:
                 continue
 
+        match_tokens = self._build_local_match_tokens()
+        tier1 = []
+        tier2 = []
+        on_disk_count = 0
+        self._download_failures = 0
         seen_doc_ids = set()
         for entry in best_entries.values():
             doc_id = entry.get("doc_id")
@@ -3506,11 +3574,28 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 continue
             if doc_id is not None:
                 seen_doc_ids.add(doc_id)
-            self._pending_downloads.append(entry)
 
+            fp = self._get_downloaded_file_path(self._file_loader, entry.get("document"))
+            if fp is not None:
+                self._handle_file_done(fp, entry)
+                on_disk_count += 1
+                continue
+
+            if self._entry_matches_local(entry, match_tokens):
+                tier1.append(entry)
+            else:
+                tier2.append(entry)
+
+        tier1.sort(key=lambda e: int(e.get("message_id", 0) or 0), reverse=True)
+        tier2.sort(key=lambda e: int(e.get("message_id", 0) or 0), reverse=True)
+        if len(tier2) > MAX_TIER2_DOWNLOADS:
+            tier2 = tier2[:MAX_TIER2_DOWNLOADS]
+
+        self._pending_downloads = deque(tier1)
+        self._tier2_downloads = deque(tier2)
         self._total_files_to_download = len(self._pending_downloads)
         self._files_downloaded = 0
-        self._download_failures = 0
+        log(f"Download queue: cached={cached_count}, on_disk={on_disk_count}, on_disk_fail={self._download_failures}, tier1={len(tier1)}, tier2={len(tier2)}")
 
         if not self._pending_downloads:
             self._finish_downloads_phase()
@@ -3545,17 +3630,12 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         completed_ids = set()
         for entry in batch:
             doc = entry["document"]
-            try:
-                file_path = file_loader.getPathToAttach(doc)
-                if file_path is not None and file_path.exists():
-                    expected = max(int(getattr(doc, "size", 0) or 0), 1)
-                    if file_path.length() >= expected:
-                        completed_ids.add(id(entry))
-                        self._in_flight.pop(id(entry), None)
-                        self._handle_file_done(file_path, entry)
-                        continue
-            except Exception:
-                pass
+            file_path = self._get_downloaded_file_path(file_loader, doc)
+            if file_path is not None:
+                completed_ids.add(id(entry))
+                self._in_flight.pop(id(entry), None)
+                self._handle_file_done(file_path, entry)
+                continue
 
             if id(entry) not in self._in_flight:
                 if len(self._in_flight) < MAX_CONCURRENT_DOWNLOADS:
@@ -3574,6 +3654,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                     self._in_flight.pop(id(entry), None)
                     self._files_downloaded += 1
                     self._download_failures += 1
+                    log(f"Download timeout: @{entry.get('channel_username')} {entry.get('filename')} doc={entry.get('doc_id')} size={getattr(doc, 'size', 0)}")
                     continue
                 if entry["attempts"] % RELOAD_EVERY_ATTEMPTS == 0:
                     try:
@@ -3595,6 +3676,13 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         if not self._pending_downloads:
             self._finish_downloads_phase()
             return
+        if getattr(self, "_tier2_started", False):
+            missing = [pid for pid in (self._local_plugins or {}) if pid not in (self._channel_plugins or {})]
+            if not missing:
+                self._pending_downloads = deque()
+                self._in_flight = {}
+                self._finish_downloads_phase()
+                return
         self._schedule_poll()
 
     def _handle_file_done(self, file_path, entry):
@@ -3613,6 +3701,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
                 entry["file_path"] = str(file_path)
                 self._record_channel_result(entry, meta["version"], meta.get("name") or meta["id"], meta["id"])
                 return
+            log(f"Metadata parse failed: @{entry.get('channel_username')} {entry.get('filename')} doc={entry.get('doc_id')} meta={meta}")
         except Exception as e:
             log(f"Error parsing downloaded file {entry.get('filename')}: {e}")
         self._download_failures += 1
@@ -3621,27 +3710,42 @@ class PluginUpdateCheckerPlugin(BasePlugin):
         try:
             import zipfile
             with zipfile.ZipFile(file_path, "r") as zf:
-                names = set(zf.namelist())
+                namelist = zf.namelist()
+                names = set(namelist)
                 meta_name = None
-                for cand in ("metainfo.yml", "metainfo.yaml", "metainfo.json"):
+                for cand in ("metainfo.yml", "metainfo.yaml", "metainfo.json", "meta.yml", "meta.yaml", "meta.json"):
                     if cand in names:
                         meta_name = cand
                         break
                 if meta_name is None:
-                    for cand in ("refmap.yml", "refmap.yaml"):
+                    for cand in ("refmap.yml", "refmap.yaml", "refmap.json"):
                         if cand in names:
                             try:
-                                ref = self._parse_elyx_meta_text(zf.read(cand).decode("utf-8", errors="replace"))
-                                pointed = (ref.get("metainfo") or "").strip()
+                                ref_raw = zf.read(cand).decode("utf-8-sig", errors="replace")
+                                if cand.endswith(".json"):
+                                    ref = json.loads(ref_raw)
+                                    pointed = str(ref.get("metainfo") or ref.get("meta") or "")
+                                else:
+                                    ref = self._parse_elyx_meta_text(ref_raw)
+                                    pointed = str(ref.get("metainfo") or ref.get("meta") or "")
+                                pointed = pointed.replace("\\", "/").lstrip("./").strip()
                                 if pointed and pointed in names:
                                     meta_name = pointed
+                                    break
                             except Exception:
                                 pass
-                            break
+                if meta_name is None:
+                    meta_cands = [
+                        n for n in namelist
+                        if n.lower().endswith(("/metainfo.yml", "/metainfo.yaml", "/metainfo.json", "/meta.yml", "/meta.yaml", "/meta.json"))
+                    ]
+                    if meta_cands:
+                        meta_cands.sort(key=lambda s: (s.count("/"), len(s)))
+                        meta_name = meta_cands[0]
                 if meta_name is None:
                     return None
                 meta = self._parse_elyx_meta_raw(
-                    zf.read(meta_name).decode("utf-8", errors="replace"), meta_name)
+                    zf.read(meta_name).decode("utf-8-sig", errors="replace"), meta_name)
                 if meta and meta.get("id") and not meta.get("version"):
                     meta["version"] = "1.0.0"
                 return meta
@@ -3650,7 +3754,7 @@ class PluginUpdateCheckerPlugin(BasePlugin):
             return None
 
     def _parse_elyx_meta_raw(self, raw, name):
-        if name.endswith(".json"):
+        if str(name).lower().endswith(".json"):
             try:
                 data = json.loads(raw)
                 return {
@@ -3714,7 +3818,21 @@ class PluginUpdateCheckerPlugin(BasePlugin):
     def _finish_downloads_phase(self):
         if self._finalize_triggered:
             return
+        missing = [pid for pid in (self._local_plugins or {}) if pid not in (self._channel_plugins or {})]
+        if missing and not getattr(self, "_tier2_started", False) and getattr(self, "_tier2_downloads", None):
+            self._tier2_started = True
+            self._pending_downloads = deque(self._tier2_downloads)
+            self._tier2_downloads = deque()
+            self._in_flight = {}
+            self._total_files_to_download = len(self._pending_downloads)
+            self._files_downloaded = 0
+            log(f"Starting tier2 download queue: {self._total_files_to_download} files for {len(missing)} missing plugin(s)")
+            self._set_progress(self._download_progress_base, self._s("downloading_files", self._total_files_to_download))
+            self._schedule_poll()
+            return
         self._finalize_triggered = True
+        if self._download_failures:
+            log(f"Download phase complete with {self._download_failures} failure(s)")
         self._finalize_all_channels()
 
     def _begin_deep_scan(self, target_channels=None):
